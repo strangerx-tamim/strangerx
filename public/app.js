@@ -4,10 +4,11 @@ const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const state = {
-  user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 10, vipDailyConnections: 100 },
+  user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 0, vipDailyConnections: 0 },
   socket: null, online: 0,
   chat: { status: 'idle', mode: 'text', partner: null, roomId: null, msgs: [], typing: false, prefs: null },
   video: { stream: null, pc: null, offerer: false, facing: 'user', qualityTimer: null },
+  inbox: { conversations: [], unread: 0, threadUser: null, messages: [], canSend: false, blocked: false, typing: false },
 };
 const ui = Object.assign({ theme: 'dark', wallpaper: 'none', font: 16, sound: true, notifications: false },
   JSON.parse(localStorage.getItem('sx_ui') || '{}'));
@@ -33,6 +34,36 @@ async function api(path, opts) {
   return data;
 }
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+/* Lightweight device fingerprint hash for ban enforcement (no invasive
+   tracking: canvas rendering + basic browser/screen traits, hashed locally;
+   only the hash leaves the device). */
+let _deviceId = null;
+function deviceId() {
+  if (_deviceId) return _deviceId;
+  try {
+    const c = document.createElement('canvas'); c.width = 220; c.height = 40;
+    const ctx = c.getContext('2d');
+    ctx.textBaseline = 'top'; ctx.font = '15px Arial';
+    ctx.fillStyle = '#f60'; ctx.fillRect(10, 10, 90, 22);
+    ctx.fillStyle = '#069'; ctx.fillText('STRANGERX-🛡️', 12, 12);
+    ctx.fillStyle = 'rgba(102,204,0,.7)'; ctx.fillText('STRANGERX-🛡️', 14, 14);
+    const raw = [c.toDataURL(), navigator.userAgent, navigator.language,
+      screen.width + 'x' + screen.height + 'x' + screen.colorDepth,
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+      navigator.hardwareConcurrency || '', navigator.platform || ''].join('|');
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    _deviceId = (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0') +
+      (Math.imul(h1 ^ h2, 2654435761) >>> 0).toString(16).padStart(8, '0') +
+      (Math.imul(h2 ^ (h1 >>> 8), 1597334677) >>> 0).toString(16).padStart(8, '0');
+  } catch (e) { _deviceId = '0000000000000000'; }
+  return _deviceId;
+}
 function toast(msg) {
   const t = document.createElement('div');
   t.className = 'toast'; t.textContent = msg;
@@ -53,26 +84,29 @@ function showModal(html) {
   $('#modal-root').innerHTML = '<div class="modal-back" id="modal-back"><div class="modal" role="dialog" aria-modal="true">' + html + '</div></div>';
   $('#modal-back').addEventListener('click', e => { if (e.target.id === 'modal-back') closeModal(); });
 }
-function vipModal(message) {
+function premiumModal(message) {
   const tg = state.config.telegramUrl;
   showModal(
     '<div class="crown">👑</div><h2>Unlock the Full Stranger Experience</h2>' +
     (message ? '<p><strong style="color:#fbbf24">' + esc(message) + '</strong></p>' : '') +
-    '<p>Upgrade to VIP to unlock profile viewing, higher daily chat limits, exclusive stickers, and premium features.</p>' +
-    '<a class="btn btn-gold btn-block" href="#/vip" onclick="closeModal()">GET VIP ACCESS</a>' +
-    '<p style="margin:18px 0 0;font-size:13.5px">Contact our administrator on Telegram to receive your VIP activation code.</p>' +
-    (tg ? '<p style="margin-top:12px"><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="' + esc(tg) + '">✈️ Message Admin on Telegram</a></p>' : '') +
+    '<p>🔒 Unlock this benefit with Premium — see clear profile pictures and profiles, send direct inbox messages, get priority matchmaking, exclusive stickers, and the Premium badge. Chat stays unlimited for everyone.</p>' +
+    (tg
+      ? '<a class="btn btn-gold btn-block" target="_blank" rel="noopener" href="' + esc(tg) + '">✈️ Buy Now Premium</a>'
+      : '<a class="btn btn-gold btn-block" href="#/premium" onclick="closeModal()">Buy Now Premium</a>') +
+    '<p style="margin:18px 0 0;font-size:13.5px">' +
+    (tg ? 'You will be taken to our administrator on Telegram — deal there, and Premium is activated on your account email.'
+        : 'Contact our administrator on Telegram to buy Premium. (Admin: set your Telegram link in Admin → Settings.)') + '</p>' +
     '<p style="margin-top:16px"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Maybe later</button></p>');
 }
 window.closeModal = closeModal;
 
 function avatarHtml(p, size) {
   size = size || '';
-  if (p && p.avatar) return '<img class="avatar ' + size + (p.locked ? ' locked-avatar' : '') + '" src="' + esc(p.avatar) + '" alt="">';
+  if (p && p.avatar) return '<img class="avatar ' + size + ((p.locked || p.avatarBlurred) ? ' locked-avatar' : '') + '" src="' + esc(p.avatar) + '" alt="">';
   const letter = esc(((p && (p.displayName || p.username)) || '?').slice(0, 1).toUpperCase());
   return '<div class="avatar-fallback ' + size + '">' + letter + '</div>';
 }
-const vipBadge = p => (p && p.vip) ? '<span class="vip-badge">👑 VIP</span>' : '';
+const premiumBadge = p => (p && p.vip) ? '<span class="premium-badge">👑 Premium</span>' : '';
 const fmtDate = ts => ts ? new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
 const fmtTime = ts => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -82,11 +116,13 @@ function renderChrome(route) {
     ? '<a href="#/dashboard" class="' + (route === 'dashboard' ? 'active' : '') + '">Dashboard</a>' +
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '">💬 Chat</a>' +
       '<a href="#/video" class="' + (route === 'video' ? 'active' : '') + '">📹 Video</a>' +
-      '<a href="#/vip" class="' + (route === 'vip' ? 'active' : '') + '">👑 VIP</a>' +
+      '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '">📥 Inbox' +
+        (state.inbox.unread ? ' <span class="pill pill-gold">' + state.inbox.unread + '</span>' : '') + '</a>' +
+      '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '">👑 Premium</a>' +
       (u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">🛡️ Admin</a>' : '') +
       '<a href="#/profile" class="keep">' + esc(u.displayName) + '</a>' +
       '<a href="#" id="nav-logout" class="keep">Log out</a>'
-    : '<a href="#/safety">Safety</a><a href="#/vip">👑 VIP</a>' +
+    : '<a href="#/safety">Safety</a><a href="#/premium">👑 Premium</a>' +
       '<a href="#/login" class="keep">Login</a>' +
       '<a href="#/register" class="keep btn btn-primary btn-sm" style="color:#fff">Register Free</a>';
   $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><span class="x">X</span><span>STRANGERX<small>MEET · CHAT · CONNECT</small></span></a>' +
@@ -109,7 +145,9 @@ function renderChrome(route) {
     ? '<a href="#/" class="' + (route === 'home' ? 'active' : '') + '"><span>🏠</span>Home</a>' +
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>💬</span>Chat</a>' +
       '<a href="#/video" class="' + (route === 'video' ? 'active' : '') + '"><span>📹</span>Video</a>' +
-      '<a href="#/vip" class="' + (route === 'vip' ? 'active' : '') + '"><span>👑</span>VIP</a>' +
+      '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>📥</span>Inbox' +
+        (state.inbox.unread ? ' (' + state.inbox.unread + ')' : '') + '</a>' +
+      '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>👑</span>Premium</a>' +
       '<a href="#/profile" class="' + (route === 'profile' ? 'active' : '') + '"><span>👤</span>Profile</a>'
     : '<a href="#/"><span>🏠</span>Home</a><a href="#/login"><span>🔑</span>Login</a><a href="#/register"><span>✨</span>Register</a><a href="#/safety"><span>🛡️</span>Safety</a>';
 }
@@ -126,7 +164,7 @@ setInterval(refreshStats, 20000);
 
 function connectSocket() {
   if (state.socket || !state.user) return;
-  const socket = io({ transports: ['websocket', 'polling'] });
+  const socket = io({ transports: ['websocket', 'polling'], auth: { deviceId: deviceId() } });
   state.socket = socket;
   socket.on('presence', d => { state.online = d.online; const el = $('#online-count'); if (el) el.textContent = d.online; });
   socket.on('searching', () => { state.chat.status = 'searching'; if (isChatRoute()) render(); });
@@ -163,7 +201,7 @@ function connectSocket() {
     const m = state.chat.msgs.find(x => x.id === d.id);
     if (m) { m.status = 'Seen'; updateMsgMeta(d.id); }
   });
-  socket.on('typing', d => { state.chat.typing = d.typing; renderTyping(); });
+  socket.on('typing', d => { state.chat.typing = d.typing; state.chat.typingAlias = d.alias || (state.chat.partner && state.chat.partner.alias) || 'Stranger'; renderTyping(); });
   socket.on('reaction', d => {
     const m = state.chat.msgs.find(x => x.id === d.id);
     if (m) { m.reaction = d.emoji; renderReaction(d.id); }
@@ -171,14 +209,43 @@ function connectSocket() {
   socket.on('signal', d => handleSignal(d));
   socket.on('limitReached', d => {
     state.chat.status = 'idle';
-    vipModal(d.message || 'You have reached your daily chat limit.');
+    premiumModal(d.message || 'You have reached your daily chat limit.');
     if (isChatRoute()) render();
   });
-  socket.on('vipRequired', () => vipModal('That is a VIP-only feature.'));
+  socket.on('premiumRequired', () => premiumModal('That is a Premium-only feature.'));
+  socket.on('profileIncomplete', d => {
+    state.chat.status = 'idle';
+    toast('📝 ' + (d.message || 'Complete your profile first.'));
+    location.hash = '#/complete-profile'; render();
+  });
   socket.on('chatError', d => toast('⚠️ ' + d.message));
   socket.on('reported', () => toast('🛡️ Report sent. Our team will review it. Thank you.'));
   socket.on('blocked', () => { state.chat.status = 'left'; toast('🚫 Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
   socket.on('requeue', d => { findStranger(d.mode, d.prefs); });
+  socket.on('dmMessage', d => {
+    state.inbox.unread += 1;
+    beep();
+    const r = route();
+    if (r === 'inbox/' + d.from.username) {
+      state.inbox.messages.push(Object.assign({}, d.message, { mine: false }));
+      state.inbox.unread = Math.max(0, state.inbox.unread - 1);
+      appendDmMessage(d.message, false);
+      api('/api/inbox/' + encodeURIComponent(d.from.username)).catch(() => {});
+    } else {
+      toast('📥 New inbox message from ' + d.from.displayName);
+      if (r === 'inbox') render();
+    }
+    renderChrome(route());
+  });
+  socket.on('dmTyping', d => {
+    if (route() === 'inbox/' + d.username) { state.inbox.typing = d.typing; renderDmTyping(); }
+  });
+  socket.on('dmRead', () => { /* thread read receipts refresh on next open */ });
+  socket.on('premiumUpdated', async d => {
+    try { const me = await api('/api/me'); state.user = me.user; } catch (e) { /* keep */ }
+    toast(d.vip ? '👑 Premium activated on your account!' : 'Premium has ended — you are a free member now.');
+    render();
+  });
   socket.on('forceLogout', d => { toast(d.reason); state.user = null; location.hash = '#/login'; render(); });
   socket.on('connect_error', err => {
     if (err.message === 'unauthorized') { state.user = null; }
@@ -216,9 +283,9 @@ function viewHome() {
     '<span class="age-badge">🔞 18+ ONLY</span></section>' +
     '<div class="grid grid-3">' +
     feature('⚡', 'Instant Matchmaking', 'One tap and you are talking to a real stranger. Filter by country, language and shared interests.') +
-    feature('🎭', 'Stay Anonymous', 'Chat without revealing your real identity. You choose exactly what your profile shows — even VIPs cannot bypass your privacy settings.') +
+    feature('🎭', 'Stay Anonymous', 'Chat without revealing your real identity. You choose exactly what your profile shows — even Premium members cannot bypass your privacy settings.') +
     feature('📹', 'Video Chat', 'Face-to-face random video with camera/mic controls. Your camera only turns on when you tap Start.') +
-    feature('👑', 'VIP Experience', 'Unlock stranger profiles, higher daily limits, priority matching and exclusive stickers with a VIP code.') +
+    feature('👑', 'Premium Experience', 'Chat is unlimited for everyone. Premium unlocks stranger profiles, direct inbox messages, priority matching and exclusive stickers.') +
     feature('🛡️', 'Safety First', 'Report and block in one tap, anti-spam protection, and moderators reviewing every report.') +
     feature('🎨', 'Premium Chat', 'Stickers, GIFs, reactions, themes, wallpapers and typing indicators in a beautiful dark interface.') +
     '</div>' +
@@ -228,10 +295,9 @@ function viewHome() {
     step('2', 'Tap Start Chat', 'Our matchmaking pairs you instantly with another available stranger — never yourself, never someone you blocked.') +
     step('3', 'Chat, then Next', 'Enjoy the conversation, send stickers, or tap Next Stranger to meet someone new.') +
     '</div>' +
-    '<div class="vip-banner"><div style="font-size:52px">👑</div><h2>STRANGERX VIP</h2>' +
-    '<p>Free members get ' + esc(state.config.freeDailyConnections) + ' connections a day. VIP members get ' +
-    esc(state.config.vipDailyConnections) + ', profile viewing, priority matchmaking, exclusive stickers and an ad-free experience.</p>' +
-    '<a class="btn btn-gold" href="#/vip">GET VIP ACCESS</a></div>' +
+    '<div class="premium-banner"><div style="font-size:52px">👑</div><h2>STRANGERX Premium</h2>' +
+    '<p>Chat is unlimited for everyone, free or Premium. Premium adds profile viewing, direct inbox messages to specific users, priority matchmaking, exclusive stickers, a Premium badge and an ad-free experience.</p>' +
+    '<a class="btn btn-gold" href="#/premium">Buy Now Premium</a></div>' +
     '<h2 class="section-title">Private by design</h2><p class="section-sub">Conversations are not stored permanently. ' +
     'Only reports you send (with a short snapshot for moderators) and security records are kept. ' +
     'Read our <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a> and <a href="#/safety" style="color:var(--blue)">Safety Center</a>.</p>' +
@@ -262,9 +328,9 @@ function bindLogin() {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
-      const d = await post('/api/login', { identifier: f.get('identifier'), password: f.get('password') });
-      state.user = d.user; connectSocket(); toast('Welcome back, ' + d.user.displayName + '! 🎉');
-      location.hash = '#/dashboard'; render();
+      const d = await post('/api/login', { identifier: f.get('identifier'), password: f.get('password'), deviceId: deviceId() });
+      state.user = d.user; connectSocket(); loadInboxUnread(); toast('Welcome back, ' + d.user.displayName + '! 🎉');
+      location.hash = d.user.profileComplete ? '#/dashboard' : '#/complete-profile'; render();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
 }
@@ -276,14 +342,16 @@ function options(list, selected, placeholder) {
     list.map(x => '<option ' + (x === selected ? 'selected' : '') + '>' + esc(x) + '</option>').join('');
 }
 function viewRegister() {
-  return '<div class="card form-card wide"><h1>Join STRANGERX ✨</h1><p class="muted">Free forever. VIP when you want more. 18+ only.</p>' +
+  return '<div class="card form-card wide"><h1>Join STRANGERX ✨</h1><p class="muted">Free forever. Premium when you want more. 18+ only.</p>' +
     '<div id="form-msg"></div><form id="register-form">' +
     '<div class="row2"><label class="field">Username<input name="username" required pattern="[A-Za-z0-9_]{3,24}" placeholder="e.g. night_owl"></label>' +
-    '<label class="field">Display name<input name="displayName" placeholder="How strangers see you"></label></div>' +
+    '<label class="field">Display name<input name="displayName" placeholder="Shown only in Premium profile / inbox"></label></div>' +
     '<label class="field">Email<input name="email" type="email" required autocomplete="email"></label>' +
     '<label class="field">Password (8+ characters)<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>' +
     '<div class="row2"><label class="field">Age<input name="age" type="number" min="18" max="120" required placeholder="18+"></label>' +
-    '<label class="field">Gender (optional)<select name="gender"><option value="">Prefer not to say</option><option>Female</option><option>Male</option><option>Non-binary</option><option>Other</option></select></label></div>' +
+    '<label class="field">Gender<select name="gender" required><option value="" disabled selected>Choose…</option><option>Male</option><option>Female</option><option>Other</option><option>Prefer not to say</option></select></label></div>' +
+    '<label class="field">Looking for<select name="lookingFor"><option value="">Opposite gender (recommended)</option><option value="female">Female</option><option value="male">Male</option><option value="anyone">Anyone</option></select></label>' +
+    '<p class="muted mb">🎯 Looking for improves your chances of meeting that gender — most matches will follow it, depending on who is online. No fake profiles, ever.</p>' +
     '<div class="row2"><label class="field">Country<select name="country">' + options(COUNTRIES, 'Bangladesh') + '</select></label>' +
     '<label class="field">Language<select name="language">' + options(LANGUAGES, 'Bangla') + '</select></label></div>' +
     '<label class="field">Interests (comma separated)<input name="interests" placeholder="Anime, Gaming, Music"></label>' +
@@ -300,17 +368,71 @@ function bindRegister() {
       const d = await post('/api/register', {
         username: f.get('username'), displayName: f.get('displayName'), email: f.get('email'),
         password: f.get('password'), age: f.get('age'), gender: f.get('gender'),
-        country: f.get('country'), language: f.get('language'), bio: f.get('bio'),
+        country: f.get('country'), language: f.get('language'), bio: f.get('bio'), lookingFor: f.get('lookingFor'),
         interests: String(f.get('interests') || '').split(',').map(s => s.trim()).filter(Boolean),
-        confirm18: !!f.get('confirm18'),
+        confirm18: !!f.get('confirm18'), deviceId: deviceId(),
       });
-      state.user = d.user; connectSocket();
+      state.user = d.user; connectSocket(); loadInboxUnread();
       showModal('<div class="crown">🎉</div><h2>Welcome to STRANGERX!</h2>' +
-        (d.isAdmin ? '<p><strong style="color:#fbbf24">You are the first account, so you are the ADMIN.</strong> Open the Admin panel to set your Telegram link and generate VIP codes.</p>' : '') +
+        (d.isAdmin ? '<p><strong style="color:#fbbf24">You are the first account, so you are the ADMIN.</strong> Open the Admin panel to set your Telegram link and generate Premium codes.</p>' : '') +
         '<p>Save your recovery code somewhere safe. You need it if you forget your password:</p>' +
         '<p><code class="code" style="font-size:18px">' + esc(d.recoveryCode) + '</code></p>' +
         '<button class="btn btn-primary btn-block" onclick="closeModal()">Start exploring</button>');
-      location.hash = '#/dashboard'; render();
+      location.hash = d.user.profileComplete ? '#/dashboard' : '#/complete-profile'; render();
+    } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
+  });
+}
+
+/* Mandatory profile completion: country + profile picture + gender (+ name/age).
+   Random chat/video/DM stay blocked until complete; admin panel stays open. */
+function viewCompleteProfile() {
+  const u = state.user;
+  const missing = u.missingProfileFields || [];
+  return '<div class="card form-card wide"><div class="center">' + avatarHtml(u, 'lg') +
+    '<h1 class="mt">📝 Complete your profile</h1>' +
+    '<p class="muted">Almost there! Add ' + esc(missing.join(', ') || 'your details') +
+    ' to start chatting. In random chat your real name and photo stay hidden behind a codename — only Premium members can view what your privacy settings allow.</p></div>' +
+    '<div id="form-msg"></div><form id="complete-form">' +
+    '<label class="field">Profile picture (required)<input type="file" id="complete-avatar" accept="image/png,image/jpeg,image/webp" ' + (u.avatar ? '' : 'required') + '></label>' +
+    '<div class="row2"><label class="field">Display name<input name="displayName" required value="' + esc(u.displayName || '') + '"></label>' +
+    '<label class="field">Gender<select name="gender" required><option value="" disabled ' + (u.gender ? '' : 'selected') + '>Choose…</option>' +
+    ['Male', 'Female', 'Other', 'Prefer not to say'].map(g => '<option ' + (u.gender === g ? 'selected' : '') + '>' + g + '</option>').join('') + '</select></label></div>' +
+    '<div class="row2"><label class="field">Country<select name="country" required>' + options(COUNTRIES, u.country, 'Choose your country') + '</select></label>' +
+    '<label class="field">Looking for<select name="lookingFor">' +
+    [['female', '👩 Female'], ['male', '👨 Male'], ['anyone', '🌍 Anyone']].map(o =>
+      '<option value="' + o[0] + '"' + ((u.lookingFor || defaultLookingFor()) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') +
+    '</select></label></div>' +
+    '<p class="muted mb">Age: ' + esc(u.age) + ' (18+ confirmed at signup)</p>' +
+    '<button class="btn btn-primary btn-block" type="submit" style="font-size:16px;padding:16px">✅ Save & start chatting</button></form>' +
+    (u.role === 'admin' ? '<p class="center mt"><a href="#/admin" style="color:var(--blue)">🛡️ Go to Admin panel</a></p>' : '') +
+    '</div>';
+}
+function bindCompleteProfile() {
+  let avatarData = null;
+  $('#complete-avatar').addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { toast('⚠️ Picture must be PNG, JPG or WebP.'); e.target.value=''; return; }
+    if (file.size > 300000) { toast('⚠️ Picture too large (max ~300KB).'); e.target.value=''; return; }
+    const reader = new FileReader();
+    reader.onload = () => { avatarData = reader.result; toast('🖼️ Picture ready — tap Save.'); };
+    reader.readAsDataURL(file);
+  });
+  $('#complete-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    if (!state.user.avatar && !avatarData) {
+      $('#form-msg').innerHTML = '<div class="error-box">Please add a profile picture.</div>'; return;
+    }
+    try {
+      const d = await api('/api/profile', { method: 'PUT', body: JSON.stringify({
+        displayName: f.get('displayName'), gender: f.get('gender'), country: f.get('country'),
+        lookingFor: f.get('lookingFor'), avatar: avatarData === null ? undefined : avatarData,
+      }) });
+      state.user = d.user;
+      if (d.user.profileComplete) { toast('🎉 Profile complete — happy chatting!'); location.hash = '#/chat'; }
+      else $('#form-msg').innerHTML = '<div class="error-box">Still missing: ' + esc((d.user.missingProfileFields || []).join(', ')) + '</div>';
+      render();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
 }
@@ -337,22 +459,25 @@ function viewDashboard() {
   const u = state.user;
   const pct = u.limits.connections ? Math.min(100, Math.round(u.usage.connections / u.limits.connections * 100)) : 0;
   return '<div class="dash-head">' + avatarHtml(u, 'lg') +
-    '<div style="flex:1;min-width:220px"><h1 style="font-size:30px;font-weight:900">' + esc(u.displayName) + ' ' + vipBadge(u) + '</h1>' +
+    '<div style="flex:1;min-width:220px"><h1 style="font-size:30px;font-weight:900">' + esc(u.displayName) + ' ' + premiumBadge(u) + '</h1>' +
     '<p class="muted">@' + esc(u.username) + ' · ' + esc(u.country || 'Somewhere on Earth') + ' · Member since ' + fmtDate(u.createdAt) + '</p>' +
-    (u.vip ? '<p style="color:var(--gold);font-weight:800">👑 VIP until ' + fmtDate(u.vipUntil) + '</p>'
-      : '<p class="muted">Free member · <a href="#/vip" style="color:var(--gold);font-weight:800">Upgrade to VIP</a></p>') +
+    (u.vip ? '<p style="color:var(--gold);font-weight:800">👑 Premium until ' + fmtDate(u.vipUntil) + '</p>'
+      : '<p class="muted">Free member · <a href="#/premium" style="color:var(--gold);font-weight:800">Upgrade to Premium</a></p>') +
     '</div><a class="btn btn-ghost" href="#/profile">✏️ Edit profile</a></div>' +
     '<div class="stat-grid">' +
     '<div class="stat"><div class="num">' + state.online + '</div><div class="lbl">People online now</div></div>' +
-    '<div class="stat"><div class="num">' + u.usage.connections + ' / ' + u.limits.connections + '</div><div class="lbl">Connections today (resets midnight UTC)</div>' +
-    '<div class="progress"><div style="width:' + pct + '%"></div></div></div>' +
+    '<div class="stat"><div class="num">' + u.usage.connections + ' / ∞</div><div class="lbl">Connections today · unlimited chat</div></div>' +
     '<div class="stat"><div class="num">' + u.usage.messages + '</div><div class="lbl">Messages today</div></div>' +
-    '<div class="stat"><div class="num">' + (u.vip ? 'VIP' : 'Free') + '</div><div class="lbl">Membership</div></div></div>' +
+    '<div class="stat"><div class="num">' + (u.vip ? 'Premium' : 'Free') + '</div><div class="lbl">Membership</div></div></div>' +
     '<div class="grid grid-2">' +
     '<div class="card center"><div class="icon" style="margin:0 auto 16px">💬</div><h3>Random Text Chat</h3>' +
     '<p>Instant anonymous conversations with stickers, GIFs and reactions.</p><p class="mt"><a class="btn btn-primary" href="#/chat">Start chatting</a></p></div>' +
     '<div class="card center"><div class="icon" style="margin:0 auto 16px">📹</div><h3>Random Video Chat</h3>' +
     '<p>Face-to-face with a stranger. Camera only turns on when you tap Start.</p><p class="mt"><a class="btn btn-primary" href="#/video">Start video</a></p></div>' +
+    '<div class="card center"><div class="icon" style="margin:0 auto 16px">📥</div><h3>Direct Inbox' +
+    (state.inbox.unread ? ' (' + state.inbox.unread + ' unread)' : '') + '</h3>' +
+    '<p>' + (u.vip || u.role === 'admin' ? 'Message specific users directly — Premium power.' : 'Premium members can message you here. Reply free, start new threads with Premium.') +
+    '</p><p class="mt"><a class="btn btn-primary" href="#/inbox">Open inbox</a></p></div>' +
     '</div>' + footerHtml();
 }
 
@@ -366,13 +491,23 @@ const STICKERS = {
   Gaming: ['🎮', '🕹️', '👾', '🏆', '⚔️', '🎯', '💎', '👑', '🔫', '🧟'],
   Animated: ['✨', '🌈', '⭐', '💫', '🎆', '🪩', '🔮', '🎈', '🦄', '🌙'],
 };
-const VIP_STICKERS = ['vip-👑', 'vip-💎', 'vip-🦄', 'vip-🔥', 'vip-😈', 'vip-👽', 'vip-🤖', 'vip-🐉', 'vip-🌌', 'vip-⚡'];
+const PREMIUM_STICKERS = ['vip-👑', 'vip-💎', 'vip-🦄', 'vip-🔥', 'vip-😈', 'vip-👽', 'vip-🤖', 'vip-🐉', 'vip-🌌', 'vip-⚡'];
 const EMOJIS = ['😀', '😁', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😴', '😢', '😭', '😡', '🥳', '🤯', '😱', '👍', '👎', '👏', '🙏', '💪', '🔥', '❤️', '💔', '💯', '✨', '🎉', '🍕', '☕', '⚽', '🎮', '🎵', '🌙', '☀️', '🌧️', '🇧🇩'];
 
+function defaultLookingFor() {
+  const g = state.user && state.user.gender;
+  if (state.user && state.user.lookingFor) return state.user.lookingFor;
+  return g === 'Male' ? 'female' : g === 'Female' ? 'male' : 'anyone';
+}
 function prefsFormHtml(mode) {
   const p = JSON.parse(localStorage.getItem('sx_prefs') || '{}');
+  const looking = p.lookingFor || defaultLookingFor();
+  const lookOpt = (v, label) => '<option value="' + v + '"' + (looking === v ? ' selected' : '') + '>' + label + '</option>';
   return '<div class="card form-card wide"><h1>' + (mode === 'video' ? '📹 Video Chat' : '💬 Random Chat') + '</h1>' +
-    '<p class="muted">Tell us who you would like to meet. Preferences improve matching — if nobody matches exactly, we still connect you with someone available.</p>' +
+    '<p class="muted">Tell us who you would like to meet. 🎯 Looking for strongly improves your chances — most of your matches will follow it, but it depends on who is online right now, so it is not guaranteed. No fake profiles, ever. If nobody preferred is available after a few seconds, we connect you with someone available instead of making you wait.</p>' +
+    '<label class="field">Looking for<select id="pref-looking">' +
+    lookOpt('female', '👩 Female') + lookOpt('male', '👨 Male') + lookOpt('anyone', '🌍 Anyone') + '</select></label>' +
+    '<p class="muted mb">🕵️ In random chat you appear under a hidden codename (like “Silent Fox #4821”) that changes every match — your real name stays hidden. Only Premium members can view privacy-allowed profiles.</p>' +
     '<div class="row2"><label class="field">Preferred country<select id="pref-country">' + options(COUNTRIES, p.country, 'Any country') + '</select></label>' +
     '<label class="field">Preferred language<select id="pref-language">' + options(LANGUAGES, p.language, 'Any language') + '</select></label></div>' +
     '<label class="field">Shared interests (comma separated)<input id="pref-interests" value="' + esc((p.interests || []).join(', ')) + '" placeholder="Anime, Gaming, Music"></label>' +
@@ -383,6 +518,7 @@ function prefsFormHtml(mode) {
 }
 function readPrefs() {
   const prefs = {
+    lookingFor: $('#pref-looking') ? $('#pref-looking').value : defaultLookingFor(),
     country: $('#pref-country') ? $('#pref-country').value : '',
     language: $('#pref-language') ? $('#pref-language').value : '',
     interests: $('#pref-interests') ? $('#pref-interests').value.split(',').map(s => s.trim()).filter(Boolean) : [],
@@ -406,8 +542,9 @@ function chatHeadHtml() {
   const p = state.chat.partner || {};
   return '<div class="chat-head"><button class="icon-btn" id="partner-profile" title="View profile" style="width:auto;height:auto;border:0;background:none;padding:0">' +
     avatarHtml(p, 'sm') + '</button>' +
-    '<div class="who"><b>' + esc(p.displayName || 'Stranger') + ' ' + vipBadge(p) + (p.locked ? '<span class="pill pill-gold">🔒 Profile locked</span>' : '') + '</b>' +
-    '<span>' + (p.locked ? 'VIP unlocks profile viewing' : esc([p.country, p.language].filter(Boolean).join(' · ') || 'Anonymous stranger')) + '</span></div>' +
+    '<div class="who"><b>' + esc(p.alias || p.displayName || 'Stranger') + ' ' + premiumBadge(p) + (p.locked ? '<span class="pill pill-gold">🔒 Profile locked</span>' : '') + '</b>' +
+    '<span>' + (p.locked ? 'Hidden codename · Premium unlocks profile viewing' : esc([(p.profile && p.profile.country), (p.profile && p.profile.language)].filter(Boolean).join(' · ') || 'Anonymous stranger')) + '</span></div>' +
+    '<button class="icon-btn" id="dm-btn" title="Direct inbox message">📥</button>' +
     '<button class="icon-btn" id="chat-settings-btn" title="Chat settings">⚙️</button>' +
     '<button class="icon-btn" id="report-btn" title="Report">🚩</button>' +
     '<button class="icon-btn" id="block-btn" title="Block">🚫</button>' +
@@ -488,7 +625,7 @@ function renderTyping() {
   if (!box) return;
   const existing = $('#typing-el');
   if (state.chat.typing && !existing) {
-    box.insertAdjacentHTML('beforeend', '<div class="typing" id="typing-el"><span></span><span></span><span></span></div>');
+    box.insertAdjacentHTML('beforeend', '<div class="typing" id="typing-el"><span></span><span></span><span></span><em style="font-style:normal;margin-left:8px">' + esc(state.chat.typingAlias || 'Stranger') + ' is typing…</em></div>');
     box.scrollTop = box.scrollHeight;
   } else if (!state.chat.typing && existing) existing.remove();
 }
@@ -541,17 +678,30 @@ function bindChatCommon(mode) {
   if (prof) prof.addEventListener('click', partnerProfileModal);
   const settings = $('#chat-settings-btn');
   if (settings) settings.addEventListener('click', chatSettingsModal);
+  const dmBtn = $('#dm-btn');
+  if (dmBtn) dmBtn.addEventListener('click', () => {
+    const p = state.chat.partner;
+    if (!p) return;
+    if (!(state.user && (state.user.vip || state.user.role === 'admin')))
+      return premiumModal('Direct inbox messages are a Premium feature.');
+    if (!p.profile || !p.profile.username) return premiumModal('Premium unlocks stranger profiles and direct inbox messages.');
+    location.hash = '#/inbox/' + p.profile.username;
+  });
 }
 function partnerProfileModal() {
   const p = state.chat.partner;
   if (!p) return;
-  if (p.locked) return vipModal();
-  showModal(avatarHtml(p, 'lg') + '<h2>' + esc(p.displayName) + ' ' + vipBadge(p) + '</h2>' +
-    '<p>@' + esc(p.username) + (p.country ? ' · ' + esc(p.country) : '') + (p.language ? ' · ' + esc(p.language) : '') + '</p>' +
-    (p.bio ? '<p>' + esc(p.bio) + '</p>' : '') +
-    (p.interests && p.interests.length ? '<p>' + p.interests.map(i => '<span class="pill pill-grey" style="margin:2px">' + esc(i) + '</span>').join('') + '</p>' : '') +
-    '<p class="muted" style="font-size:13px">Member since ' + fmtDate(p.createdAt) + '. Only information this user chose to share is shown.</p>' +
-    '<button class="btn btn-primary btn-block" onclick="closeModal()">Back to chat</button>');
+  if (p.locked || !p.profile) return premiumModal('Unlock this benefit with Premium to see the clear profile picture and profile.');
+  const prof = p.profile;
+  showModal(avatarHtml(prof, 'lg') + '<h2>' + esc(prof.displayName) + ' ' + premiumBadge(p) + '</h2>' +
+    '<p class="muted">In this chat: ' + esc(p.alias || 'Stranger') + '</p>' +
+    '<p>@' + esc(prof.username) + (prof.country ? ' · ' + esc(prof.country) : '') + (prof.language ? ' · ' + esc(prof.language) : '') + (prof.gender ? ' · ' + esc(prof.gender) : '') + '</p>' +
+    (prof.bio ? '<p>' + esc(prof.bio) + '</p>' : '') +
+    (prof.interests && prof.interests.length ? '<p>' + prof.interests.map(i => '<span class="pill pill-grey" style="margin:2px">' + esc(i) + '</span>').join('') + '</p>' : '') +
+    '<p class="muted" style="font-size:13px">Member since ' + fmtDate(prof.createdAt) + '. Only information this user chose to share is shown.</p>' +
+    '<button class="btn btn-gold btn-block" id="profile-dm-btn">📥 Send direct message</button>' +
+    '<p class="mt"><button class="btn btn-primary btn-block" onclick="closeModal()">Back to chat</button></p>');
+  $('#profile-dm-btn').addEventListener('click', () => { closeModal(); location.hash = '#/inbox/' + prof.username; });
 }
 function reportModal() {
   showModal('<div class="crown">🚩</div><h2>Report this stranger</h2>' +
@@ -639,7 +789,7 @@ function togglePicker(kind) {
     }));
     return;
   }
-  const cats = Object.keys(STICKERS).concat(['VIP 👑', 'GIF']);
+  const cats = Object.keys(STICKERS).concat(['Premium 👑', 'GIF']);
   slot.innerHTML = '<div class="picker"><div class="picker-cats">' +
     cats.map((c, i) => '<button class="tab' + (i === 0 ? ' active' : '') + '" data-cat="' + esc(c) + '">' + esc(c) + '</button>').join('') +
     '</div><div id="picker-body"></div></div>';
@@ -664,13 +814,13 @@ function togglePicker(kind) {
       load();
       return;
     }
-    const list = cat === 'VIP 👑' ? VIP_STICKERS : STICKERS[cat];
+    const list = cat === 'Premium 👑' ? PREMIUM_STICKERS : STICKERS[cat];
     body.innerHTML = '<div class="picker-grid">' + list.map(s => {
       const vipOnly = s.startsWith('vip-');
       return '<button data-sticker="' + esc(s) + '">' + esc(s.replace(/^vip-/, '')) + (vipOnly && !(state.user && state.user.vip) ? '<span class="lock">🔒</span>' : '') + '</button>';
     }).join('') + '</div>';
     $$('[data-sticker]', body).forEach(b => b.addEventListener('click', () => {
-      if (b.dataset.sticker.startsWith('vip-') && !(state.user && state.user.vip)) return vipModal('Exclusive stickers are a VIP feature.');
+      if (b.dataset.sticker.startsWith('vip-') && !(state.user && state.user.vip)) return premiumModal('Exclusive stickers are a Premium feature.');
       sendChat('sticker', b.dataset.sticker);
       togglePicker('stickers');
     }));
@@ -841,26 +991,31 @@ function bindVideo() {
   });
 }
 
-/* ---------------- profile / VIP / settings ---------------- */
+/* ---------------- profile / Premium / settings ---------------- */
 function viewProfile() {
   const u = state.user;
   const p = u.privacy || {};
   const check = (name, label, val) => '<label class="check"><input type="checkbox" name="' + name + '"' + (val ? ' checked' : '') + '><span>' + label + '</span></label>';
   return '<div class="card form-card wide"><div class="center mb">' + avatarHtml(u, 'lg') +
-    '<h1 class="mt">' + esc(u.displayName) + ' ' + vipBadge(u) + '</h1>' +
+    '<h1 class="mt">' + esc(u.displayName) + ' ' + premiumBadge(u) + '</h1>' +
     '<p class="muted">@' + esc(u.username) + ' · ' + esc(u.email) + '<br>Member since ' + fmtDate(u.createdAt) +
-    (u.vip ? ' · <span style="color:var(--gold);font-weight:800">VIP until ' + fmtDate(u.vipUntil) + '</span>' : ' · Free member') + '</p></div>' +
+    (u.vip ? ' · <span style="color:var(--gold);font-weight:800">Premium until ' + fmtDate(u.vipUntil) + '</span>' : ' · Free member') + '</p></div>' +
     '<div id="form-msg"></div><form id="profile-form">' +
     '<label class="field">Profile picture<input type="file" id="avatar-input" accept="image/png,image/jpeg,image/webp"></label>' +
     '<div class="row2"><label class="field">Display name<input name="displayName" value="' + esc(u.displayName) + '"></label>' +
-    '<label class="field">Gender<select name="gender"><option value="">Prefer not to say</option>' +
-    ['Female', 'Male', 'Non-binary', 'Other'].map(g => '<option ' + (u.gender === g ? 'selected' : '') + '>' + g + '</option>').join('') + '</select></label></div>' +
+    '<label class="field">Gender<select name="gender">' +
+    ['Male', 'Female', 'Other', 'Prefer not to say'].map(g => '<option ' + (u.gender === g ? 'selected' : '') + '>' + g + '</option>').join('') + '</select></label></div>' +
+    '<label class="field">Looking for<select name="lookingFor">' +
+    [['female', '👩 Female'], ['male', '👨 Male'], ['anyone', '🌍 Anyone']].map(o =>
+      '<option value="' + o[0] + '"' + ((u.lookingFor || defaultLookingFor()) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') +
+    '</select></label>' +
+    '<p class="muted mb">🎯 Most matches will follow your Looking for choice, depending on who is online. In random chat your real name is hidden behind a codename that changes every match.</p>' +
     '<div class="row2"><label class="field">Country<select name="country">' + options(COUNTRIES, u.country) + '</select></label>' +
     '<label class="field">Language<select name="language">' + options(LANGUAGES, u.language) + '</select></label></div>' +
     '<label class="field">Interests (comma separated)<input name="interests" value="' + esc((u.interests || []).join(', ')) + '"></label>' +
     '<label class="field">Bio<textarea name="bio" maxlength="280">' + esc(u.bio || '') + '</textarea></label>' +
-    '<h3 class="mt mb">🔒 Profile privacy</h3><p class="muted mb">Only VIP members can view profiles, and only the parts you allow here. Your email is never shown.</p>' +
-    check('p_photo', 'Show my profile picture to VIP members', p.photo !== false) +
+    '<h3 class="mt mb">🔒 Profile privacy</h3><p class="muted mb">Only Premium members can view profiles, and only the parts you allow here. Your email is never shown.</p>' +
+    check('p_photo', 'Show my profile picture to Premium members', p.photo !== false) +
     check('p_bio', 'Show my bio', p.bio !== false) +
     check('p_country', 'Show my country', p.country !== false) +
     check('p_interests', 'Show my interests', p.interests !== false) +
@@ -886,7 +1041,7 @@ function bindProfile() {
       const d = await api('/api/profile', {
         method: 'PUT',
         body: JSON.stringify({
-          displayName: f.get('displayName'), gender: f.get('gender'), country: f.get('country'),
+          displayName: f.get('displayName'), gender: f.get('gender'), lookingFor: f.get('lookingFor'), country: f.get('country'),
           language: f.get('language'), bio: f.get('bio'),
           interests: String(f.get('interests') || '').split(',').map(s => s.trim()).filter(Boolean),
           avatar: avatarData === null ? undefined : avatarData,
@@ -902,37 +1057,39 @@ function bindProfile() {
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
 }
-function viewVip() {
+function viewPremium() {
   const u = state.user;
   const tg = state.config.telegramUrl;
-  return '<div class="vip-banner" style="margin-top:10px"><div style="font-size:58px">👑</div>' +
+  return '<div class="premium-banner" style="margin-top:10px"><div style="font-size:58px">👑</div>' +
     '<h2>Unlock the Full Stranger Experience</h2>' +
-    '<p>Upgrade to VIP to unlock profile viewing, higher daily chat limits, exclusive stickers, and premium features.</p>' +
-    (u && u.vip ? '<p style="color:var(--gold);font-weight:900;font-size:18px">👑 You are VIP until ' + fmtDate(u.vipUntil) + '</p>' : '') +
-    (tg ? '<a class="btn btn-gold" target="_blank" rel="noopener" href="' + esc(tg) + '">✈️ GET VIP ACCESS on Telegram</a>'
-      : '<button class="btn btn-gold" id="vip-tg-missing">GET VIP ACCESS</button>') +
-    '<p style="margin-top:16px;font-size:13.5px">Contact our administrator on Telegram to receive your VIP activation code.</p></div>' +
+    '<p>Chat is unlimited for everyone. Upgrade to Premium to unlock profile viewing, direct inbox messages, priority matchmaking, exclusive stickers, and the Premium badge.</p>' +
+    (u && u.vip ? '<p style="color:var(--gold);font-weight:900;font-size:18px">👑 You are Premium until ' + fmtDate(u.vipUntil) + '</p>' : '') +
+    (tg ? '<a class="btn btn-gold" target="_blank" rel="noopener" href="' + esc(tg) + '" style="font-size:18px;padding:18px 36px">✈️ Buy Now Premium</a>'
+      : '<button class="btn btn-gold" id="premium-tg-missing" style="font-size:18px;padding:18px 36px">Buy Now Premium</button>') +
+    '<p style="margin-top:16px;font-size:13.5px">' +
+    (tg ? 'Tap Buy Now Premium and you will be taken to our administrator on Telegram. Deal there — tell the admin the email you signed up with, and Premium is activated on your account.'
+        : 'Premium is sold by our administrator on Telegram. The admin has not set the Telegram link yet — please check back soon.') + '</p></div>' +
     '<div class="grid grid-2 mt">' +
-    '<div class="card"><h3>Free</h3><p>✅ Random text & video chat<br>✅ ' + esc(state.config.freeDailyConnections) + ' connections/day<br>✅ Basic stickers & emoji<br>🔒 Stranger profiles locked</p></div>' +
-    '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>👑 VIP</h3><p>✅ Everything in Free<br>✅ ' + esc(state.config.vipDailyConnections) + ' connections/day<br>✅ View eligible stranger profiles<br>✅ Priority matchmaking<br>✅ Exclusive stickers · Ad-free · VIP badge</p></div></div>' +
+    '<div class="card"><h3>Free</h3><p>✅ Unlimited random text & video chat<br>✅ Unlimited connections & messages<br>✅ Basic stickers & emoji<br>✅ Reply in your inbox<br>🔒 Stranger profiles locked<br>🔒 Cannot start direct inbox messages</p></div>' +
+    '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>👑 Premium</h3><p>✅ Everything in Free, still unlimited<br>✅ View eligible stranger profiles<br>✅ Send direct inbox messages to specific users<br>✅ Priority matchmaking<br>✅ Exclusive stickers · Ad-free · Premium badge</p></div></div>' +
     (u
-      ? '<div class="card form-card mt"><h1 style="font-size:24px">🎟️ Activate VIP code</h1><p class="muted">Enter the code you received from the administrator.</p>' +
-        '<div id="form-msg"></div><form id="redeem-form"><label class="field">VIP code<input name="code" required placeholder="SX-VIP-2026-XXXXXX" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:800"></label>' +
-        '<button class="btn btn-gold btn-block" type="submit">Activate VIP 👑</button></form></div>'
+      ? '<div class="card form-card mt"><h1 style="font-size:24px">🎟️ Activate Premium code</h1><p class="muted">Enter the code you received from the administrator.</p>' +
+        '<div id="form-msg"></div><form id="redeem-form"><label class="field">Premium code<input name="code" required placeholder="SX-PREMIUM-2026-XXXXXX" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:800"></label>' +
+        '<button class="btn btn-gold btn-block" type="submit">Activate Premium 👑</button></form></div>'
       : '<p class="center mt"><a class="btn btn-primary" href="#/register">Create free account first</a></p>') + footerHtml();
 }
-function bindVip() {
-  const missing = $('#vip-tg-missing');
-  if (missing) missing.addEventListener('click', () => toast('The admin has not set a Telegram link yet. Check back soon!'));
+function bindPremium() {
+  const missing = $('#premium-tg-missing');
+  if (missing) missing.addEventListener('click', () => toast('The admin has not set a Telegram link yet — Premium buying opens soon. Check back!'));
   const form = $('#redeem-form');
   if (form) form.addEventListener('submit', async e => {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
-      const d = await post('/api/vip/redeem', { code: f.get('code') });
+      const d = await post('/api/premium/redeem', { code: f.get('code') });
       state.user = d.user;
-      showModal('<div class="crown">👑</div><h2>VIP Activated!</h2><p>' + esc(d.message) + '<br>VIP until <b>' + fmtDate(d.user.vipUntil) + '</b>.</p>' +
-        '<a class="btn btn-gold btn-block" href="#/chat" onclick="closeModal()">Start chatting as VIP</a>');
+      showModal('<div class="crown">👑</div><h2>Premium Activated!</h2><p>' + esc(d.message) + '<br>Premium until <b>' + fmtDate(d.user.vipUntil) + '</b>.</p>' +
+        '<a class="btn btn-gold btn-block" href="#/chat" onclick="closeModal()">Start chatting as Premium</a>');
       render();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
@@ -974,6 +1131,180 @@ function bindSettings() {
   });
 }
 
+/* ---------------- Premium direct inbox ---------------- */
+const isPremiumUser = () => !!(state.user && (state.user.vip || state.user.role === 'admin'));
+async function loadInboxUnread() {
+  if (!state.user) return;
+  try {
+    const d = await api('/api/inbox');
+    state.inbox.conversations = d.conversations;
+    state.inbox.unread = d.unreadTotal;
+    renderChrome(route());
+  } catch (e) { /* offline */ }
+}
+function viewInbox() {
+  const premium = isPremiumUser();
+  return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">📥 Inbox</h1>' +
+    '<p class="muted mb">' + (premium
+      ? 'You are Premium — start a direct conversation with any specific user.'
+      : 'Free members can reply here. <b style="color:var(--gold)">Premium</b> members can start direct messages to specific users.') + '</p>' +
+    '<div class="card mb"><h3>✉️ New direct message</h3>' +
+    '<label class="field">Search by username<input id="dm-search" placeholder="Type a username…" autocomplete="off"></label>' +
+    '<div id="dm-search-results"></div></div>' +
+    '<div id="inbox-list"><p class="muted">Loading conversations…</p></div>';
+}
+async function bindInbox() {
+  const list = $('#inbox-list');
+  try {
+    const d = await api('/api/inbox');
+    state.inbox.conversations = d.conversations;
+    state.inbox.unread = d.unreadTotal;
+    renderChrome(route());
+    list.innerHTML = d.conversations.length ? d.conversations.map(c =>
+      '<a class="card dm-row" href="#/inbox/' + esc(c.user.username) + '">' + avatarHtml(c.user, 'sm') +
+      '<span class="dm-main"><b>' + esc(c.user.displayName) + ' ' + premiumBadge(c.user) + '</b>' +
+      '<span class="muted dm-last">' + (c.lastMessage.mine ? 'You: ' : '') + esc(c.lastMessage.body) + '</span></span>' +
+      '<span class="dm-side"><span class="muted" style="font-size:12px">' + fmtDate(c.updatedAt) + '</span>' +
+      (c.unread ? '<span class="pill pill-gold">' + c.unread + ' new</span>' : '') +
+      (c.blocked ? '<span class="pill pill-red">Blocked</span>' : '') + '</span></a>').join('')
+      : '<div class="card center"><div style="font-size:48px">📭</div><h3>No conversations yet</h3><p>' +
+        (isPremiumUser() ? 'Search a username above and send the first message.' : 'When a Premium member messages you, it will appear here — and you can reply free.') + '</p></div>';
+  } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
+  let timer = null;
+  $('#dm-search').addEventListener('input', e => {
+    clearTimeout(timer);
+    const q = e.target.value.trim();
+    timer = setTimeout(async () => {
+      const box = $('#dm-search-results');
+      if (q.length < 2) { box.innerHTML = ''; return; }
+      try {
+        const d = await api('/api/users/search?q=' + encodeURIComponent(q));
+        box.innerHTML = d.users.length ? d.users.map(u =>
+          '<div class="dm-row" style="margin-top:10px">' + avatarHtml(u, 'sm') +
+          '<span class="dm-main"><b>' + esc(u.displayName) + ' ' + premiumBadge(u) + '</b>' +
+          '<span class="muted dm-last">@' + esc(u.username) + (u.locked ? ' · 🔒 profile locked' : (u.country ? ' · ' + esc(u.country) : '')) + '</span></span>' +
+          '<button class="btn btn-gold btn-sm" data-dm-start="' + esc(u.username) + '">📥 Message</button></div>').join('')
+          : '<p class="muted mt">No user found with that username.</p>';
+        $$('[data-dm-start]', box).forEach(b => b.addEventListener('click', () => {
+          if (!isPremiumUser()) return premiumModal('Direct inbox messages are a Premium feature.');
+          location.hash = '#/inbox/' + b.dataset.dmStart;
+        }));
+      } catch (err) { box.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
+    }, 320);
+  });
+}
+function dmMsgHtml(m, mine) {
+  return '<div class="msg ' + (mine ? 'me' : 'them') + '" data-dmid="' + esc(m.id) + '">' +
+    esc(m.body).replace(/\n/g, '<br>') +
+    '<span class="meta">' + fmtTime(m.at) + (mine ? ' · ' + (m.readAt ? 'Seen' : 'Sent') : '') + '</span></div>';
+}
+function appendDmMessage(m, mine) {
+  const box = $('#dm-messages');
+  if (!box) return;
+  const t = $('#dm-typing-el'); if (t) t.remove();
+  box.insertAdjacentHTML('beforeend', dmMsgHtml(m, mine));
+  box.scrollTop = box.scrollHeight;
+}
+function renderDmTyping() {
+  const box = $('#dm-messages');
+  if (!box) return;
+  const existing = $('#dm-typing-el');
+  if (state.inbox.typing && !existing) {
+    box.insertAdjacentHTML('beforeend', '<div class="typing" id="dm-typing-el"><span></span><span></span><span></span></div>');
+    box.scrollTop = box.scrollHeight;
+  } else if (!state.inbox.typing && existing) existing.remove();
+}
+function viewDmThread(username) {
+  return '<div class="chat-shell"><div class="chat-head">' +
+    '<a class="icon-btn" href="#/inbox" title="Back to inbox" style="text-decoration:none">←</a>' +
+    '<div class="who"><b id="dm-title">@' + esc(username) + '</b><span id="dm-subtitle">Direct inbox</span></div>' +
+    '<button class="icon-btn" id="dm-report-btn" title="Report">🚩</button>' +
+    '<button class="icon-btn" id="dm-block-btn" title="Block">🚫</button></div>' +
+    '<div class="messages" id="dm-messages"><div class="sys-msg">Loading…</div></div>' +
+    '<div class="composer"><textarea id="dm-input" rows="1" placeholder="Write a direct message…" maxlength="1000"></textarea>' +
+    '<button class="send-btn" id="dm-send" title="Send">➤</button></div></div>';
+}
+async function bindDmThread(username) {
+  const box = $('#dm-messages');
+  try {
+    const d = await api('/api/inbox/' + encodeURIComponent(username));
+    state.inbox.threadUser = d.user;
+    state.inbox.messages = d.messages;
+    state.inbox.canSend = d.canSend;
+    state.inbox.blocked = d.blocked;
+    $('#dm-title').innerHTML = esc(d.user.displayName) + ' ' + premiumBadge(d.user) +
+      (d.user.locked ? ' <span class="pill pill-gold">🔒 Profile locked</span>' : '');
+    $('#dm-subtitle').textContent = '@' + d.user.username +
+      (d.user.locked ? ' · Premium unlocks profile viewing' : (d.user.country ? ' · ' + d.user.country : ''));
+    box.innerHTML = d.messages.length
+      ? d.messages.map(m => dmMsgHtml(m, m.mine)).join('')
+      : '<div class="sys-msg">👑 Premium direct message — say hi to ' + esc(d.user.displayName) + '!</div>';
+    box.scrollTop = box.scrollHeight;
+    loadInboxUnread();
+    if (d.blocked) {
+      box.insertAdjacentHTML('beforeend', '<div class="sys-msg">🚫 Blocked — you cannot message this user.</div>');
+      $('#dm-input').disabled = true; $('#dm-send').disabled = true;
+    } else if (!d.canSend) {
+      premiumModal('Direct inbox messages are a Premium feature.');
+      $('#dm-input').disabled = true; $('#dm-send').disabled = true;
+      $('#dm-input').placeholder = 'Premium members can start direct messages…';
+    }
+  } catch (err) {
+    box.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>';
+    return;
+  }
+  const input = $('#dm-input');
+  let typingTimer = null;
+  input.addEventListener('input', () => {
+    if (state.socket) state.socket.emit('dmTyping', { username, typing: true });
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => {
+      if (state.socket) state.socket.emit('dmTyping', { username, typing: false });
+    }, 1600);
+  });
+  const doSend = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    try {
+      const d = await post('/api/inbox/' + encodeURIComponent(username), { body: text });
+      state.inbox.messages.push(Object.assign({}, d.message, { mine: true }));
+      appendDmMessage(d.message, true);
+    } catch (err) {
+      if (/Premium feature/.test(err.message)) premiumModal(err.message);
+      else toast('⚠️ ' + err.message);
+    }
+  };
+  $('#dm-send').addEventListener('click', doSend);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
+  $('#dm-block-btn').addEventListener('click', () => {
+    showModal('<div class="crown">🚫</div><h2>Block @' + esc(username) + '?</h2><p>They cannot message you or match with you again.</p>' +
+      '<button class="btn btn-danger btn-block" id="dm-confirm-block">Block user</button>' +
+      '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
+    $('#dm-confirm-block').addEventListener('click', async () => {
+      try { await post('/api/inbox/' + encodeURIComponent(username) + '/block'); toast('🚫 Blocked.'); closeModal(); location.hash = '#/inbox'; }
+      catch (err) { toast('⚠️ ' + err.message); }
+    });
+  });
+  $('#dm-report-btn').addEventListener('click', () => {
+    showModal('<div class="crown">🚩</div><h2>Report @' + esc(username) + '</h2>' +
+      '<p>Moderators will review this direct conversation.</p>' +
+      '<label class="field" style="text-align:left">Reason<select id="dm-report-reason">' +
+      '<option>Inappropriate / sexual content</option><option>Harassment or hate</option><option>Spam or scam</option>' +
+      '<option>Under 18</option><option>Threats or violence</option><option>Other</option></select></label>' +
+      '<label class="field" style="text-align:left">Details (optional)<textarea id="dm-report-details" maxlength="1000"></textarea></label>' +
+      '<button class="btn btn-danger btn-block" id="dm-send-report">Send report</button>' +
+      '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
+    $('#dm-send-report').addEventListener('click', async () => {
+      try {
+        await post('/api/inbox/' + encodeURIComponent(username) + '/report',
+          { reason: $('#dm-report-reason').value, details: $('#dm-report-details').value });
+        toast('🛡️ Report sent. Thank you.'); closeModal();
+      } catch (err) { toast('⚠️ ' + err.message); }
+    });
+  });
+}
+
 /* ---------------- legal / safety / contact ---------------- */
 function viewSafety() {
   return '<div class="prose"><h1>🛡️ Safety Center</h1>' +
@@ -992,11 +1323,13 @@ function viewSafety() {
 function viewPrivacy() {
   return '<div class="prose"><h1>Privacy Policy</h1><p>Last updated: ' + fmtDate(Date.now()) + '</p>' +
     '<h2>What we collect</h2><ul><li>Account data: email, username, hashed password (never plain text), age, and profile details you choose to add.</li>' +
-    '<li>Usage data: daily connection/message counts for limits, last-seen time, VIP status.</li>' +
-    '<li>Safety data: reports you send (including a short snapshot of that conversation), blocks, and admin audit logs.</li></ul>' +
-    '<h2>Conversations</h2><p>Private chats are <strong>not stored permanently</strong>. Messages exist in server memory during your session only, ' +
-    'except the short snapshot attached to a report you choose to send, kept for moderation.</p>' +
-    '<h2>Profile visibility</h2><p>Only VIP members can view profiles, and only the fields you enable in Profile → Privacy. ' +
+    '<li>Usage data: daily connection/message counts for stats (chat is unlimited), last-seen time, Premium status.</li>' +
+    '<li>Safety data: reports you send (including a short snapshot of that conversation), blocks, admin audit logs, your IP address and a hashed device fingerprint used only to enforce bans, and automated abuse-filter flags. Signup, login, report and flagged-message alerts may be sent to the administrator\'s private Telegram bot.</li></ul>' +
+    '<h2>Conversations</h2><p>Random stranger chats are <strong>not stored permanently</strong> — they exist in server memory during your session only, ' +
+    'except the short snapshot attached to a report you choose to send, kept for moderation. ' +
+    '<strong>Direct inbox messages are stored</strong> so you and the other person can read your thread later; they are deleted if you delete your account. ' +
+    'Automated abuse-filter flags and reports may be sent to the administrator\'s private Telegram bot.</p>' +
+    '<h2>Profile visibility</h2><p>Only Premium members can view profiles, and only the fields you enable in Profile → Privacy. ' +
     'Your email address and password are never shown to anyone.</p>' +
     '<h2>Cookies</h2><p>One essential session cookie keeps you logged in. No advertising trackers.</p>' +
     '<h2>Your rights</h2><p>Edit your profile anytime, or delete your account permanently in Settings. For other requests, <a href="#/contact" style="color:var(--blue)">contact us</a>.</p>' +
@@ -1007,15 +1340,15 @@ function viewTerms() {
     '<h2>Eligibility</h2><p>You must be 18 or older to use STRANGERX.</p>' +
     '<h2>Acceptable use</h2><ul><li>No harassment, hate, threats, or sexual content involving minors — ever.</li>' +
     '<li>No spam, scams, advertising, or bots.</li><li>No recording other users without consent.</li>' +
-    '<li>Do not attempt to bypass bans, limits, or VIP controls.</li></ul>' +
-    '<h2>VIP</h2><p>VIP is activated with codes issued by the administrator and expires automatically at the end of its period. ' +
-    'Codes are non-transferable once redeemed. VIP never overrides another user\'s privacy settings.</p>' +
+    '<li>Do not attempt to bypass bans or Premium controls.</li></ul>' +
+    '<h2>Premium</h2><p>Premium is activated with codes issued by the administrator and expires automatically at the end of its period. ' +
+    'Codes are non-transferable once redeemed. Premium never overrides another user\'s privacy settings.</p>' +
     '<h2>Enforcement</h2><p>We may suspend or ban accounts that break these terms, with or without notice.</p>' +
     '<h2>Disclaimer</h2><p>The service is provided "as is". You chat with strangers at your own risk; follow the <a href="#/safety" style="color:var(--blue)">Safety Center</a> guidance.</p></div>' + footerHtml();
 }
 function viewContact() {
-  return '<div class="card form-card"><h1>📬 Contact</h1><p class="muted">Questions, VIP help, safety concerns — message the admin.</p>' +
-    (state.config.telegramUrl ? '<p class="mb"><a class="btn btn-ghost btn-block" target="_blank" rel="noopener" href="' + esc(state.config.telegramUrl) + '">✈️ Telegram (fastest for VIP)</a></p>' : '') +
+  return '<div class="card form-card"><h1>📬 Contact</h1><p class="muted">Questions, Premium help, safety concerns — message the admin.</p>' +
+    (state.config.telegramUrl ? '<p class="mb"><a class="btn btn-ghost btn-block" target="_blank" rel="noopener" href="' + esc(state.config.telegramUrl) + '">✈️ Telegram (fastest for Premium)</a></p>' : '') +
     '<div id="form-msg"></div><form id="contact-form">' +
     '<label class="field">Your name<input name="name"></label>' +
     '<label class="field">Your email<input name="email" type="email"></label>' +
@@ -1037,7 +1370,7 @@ function bindContact() {
 /* ---------------- admin ---------------- */
 let adminTab = 'stats';
 function viewAdmin() {
-  const tabs = [['stats', '📊 Dashboard'], ['codes', '🎟️ VIP Codes'], ['users', '👥 Users'], ['reports', '🚩 Reports'],
+  const tabs = [['stats', '📊 Dashboard'], ['codes', '🎟️ Premium Codes'], ['users', '👥 Users'], ['bans', '⛔ Bans'], ['reports', '🚩 Reports'],
     ['settings', '⚙️ Settings'], ['contact', '📬 Contact'], ['audit', '📜 Audit log'], ['setup', '🚀 Setup guide']];
   return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">🛡️ Admin Dashboard</h1>' +
     '<p class="muted mb">Full control of STRANGERX. Every action is written to the audit log.</p>' +
@@ -1054,19 +1387,23 @@ async function bindAdmin() {
       const card = (num, lbl) => '<div class="stat"><div class="num">' + num + '</div><div class="lbl">' + lbl + '</div></div>';
       body.innerHTML = '<div class="stat-grid">' +
         card(s.totalUsers, 'Registered users') + card(s.online, 'Online now') + card(s.activeChats, 'Active chats') +
-        card(s.vipUsers, 'VIP users') + card(s.expiredVip, 'Expired VIP') + card(s.redeemedCodes, 'Codes redeemed') +
+        card(s.vipUsers, 'Premium users') + card(s.expiredVip, 'Expired Premium') + card(s.redeemedCodes, 'Codes redeemed') +
         card(s.openReports, 'Open reports') + card(s.todayConnections, 'Connections today') +
-        card(s.todayMessages, 'Messages today') + card(s.contactMessages, 'New contact messages') + '</div>' +
-        '<div class="card"><h3>Quick actions</h3><p class="mb">Generate VIP codes to sell via Telegram, set your Telegram link, and review reports.</p>' +
-        '<button class="btn btn-gold" data-goto="codes">🎟️ Generate VIP codes</button> ' +
+        card(s.todayMessages, 'Messages today') + card(s.contactMessages, 'New contact messages') +
+        card(s.bannedUsers || 0, 'Banned users') + card(s.activeBans || 0, 'Active IP/device bans') +
+        card(s.flags24h || 0, 'Abuse flags (24h)') + card(s.telegramBot ? (s.telegramClaimed ? 'On' : 'Unclaimed') : 'Off', 'Telegram bot') +
+        card((s.matchesToday ? s.matchesToday.total : 0), 'Matches today') +
+        card((s.matchesToday && s.matchesToday.oppositePct != null ? s.matchesToday.oppositePct + '%' : '—'), 'Opposite-gender matches today (M–F ' + (s.matchesToday ? s.matchesToday.mf : 0) + ' · M–M ' + (s.matchesToday ? s.matchesToday.mm : 0) + ' · F–F ' + (s.matchesToday ? s.matchesToday.ff : 0) + ' · other ' + (s.matchesToday ? s.matchesToday.other : 0) + ')') + '</div>' +
+        '<div class="card"><h3>Quick actions</h3><p class="mb">Generate Premium codes to sell via Telegram, set your Telegram link, and review reports.</p>' +
+        '<button class="btn btn-gold" data-goto="codes">🎟️ Generate Premium codes</button> ' +
         '<button class="btn btn-ghost" data-goto="settings">⚙️ Set Telegram link</button> ' +
         '<button class="btn btn-ghost" data-goto="reports">🚩 Review reports</button></div>';
     } else if (adminTab === 'codes') {
       const d = await api('/api/admin/codes');
-      body.innerHTML = '<div class="card mb"><h3>Generate VIP codes</h3><div id="form-msg"></div>' +
+      body.innerHTML = '<div class="card mb"><h3>Generate Premium codes</h3><div id="form-msg"></div>' +
         '<form id="code-form"><div class="row2">' +
         '<label class="field">How many codes<input name="count" type="number" value="5" min="1" max="100"></label>' +
-        '<label class="field">VIP duration (days)<input name="durationDays" type="number" value="30" min="1"></label></div>' +
+        '<label class="field">Premium duration (days)<input name="durationDays" type="number" value="30" min="1"></label></div>' +
         '<div class="row2"><label class="field">Uses per code<input name="maxUses" type="number" value="1" min="1"></label>' +
         '<label class="field">Code expiry date (optional)<input name="expiresAt" type="date"></label></div>' +
         '<button class="btn btn-gold" type="submit">🎟️ Generate codes</button></form><div id="new-codes"></div></div>' +
@@ -1109,7 +1446,7 @@ async function bindAdmin() {
       const d = await api('/api/admin/users');
       body.innerHTML = '<div class="card"><h3>Users (' + d.users.length + ')</h3>' +
         '<label class="field">Search<input id="user-search" placeholder="username or email"></label>' +
-        '<div class="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Country</th><th>Role</th><th>Status</th><th>VIP</th><th>Joined</th><th>Actions</th></tr></thead>' +
+        '<div class="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Country</th><th>Role</th><th>Status</th><th>Premium</th><th>Last IP / Devices / Flags</th><th>Joined</th><th>Actions</th></tr></thead>' +
         '<tbody id="user-rows">' + d.users.map(userRow).join('') + '</tbody></table></div></div>';
       let timer = null;
       $('#user-search').addEventListener('input', e => {
@@ -1121,6 +1458,21 @@ async function bindAdmin() {
         }, 350);
       });
       bindUserActions();
+    } else if (adminTab === 'bans') {
+      const d = await api('/api/admin/bans');
+      const active = d.bans.filter(b => b.active);
+      body.innerHTML = '<div class="card"><h3>⛔ Active bans (' + active.length + ')</h3>' +
+        '<p class="muted mb">Banning a user blocks their account, known IPs and devices. Remove a single ban here, or unban the user from the Users tab to clear all of theirs.</p>' +
+        (active.length ? '<div class="table-wrap"><table><thead><tr><th>Type</th><th>User</th><th>Value</th><th>Via</th><th>Reason</th><th>When</th><th></th></tr></thead><tbody>' +
+          active.map(b => '<tr><td><span class="pill pill-red">' + esc(b.type) + '</span></td><td>' + esc(b.username || '—') + '</td>' +
+            '<td><code class="code">' + esc(String(b.value).slice(0, 24)) + '</code></td><td>' + esc(b.source) + '</td>' +
+            '<td>' + esc(b.reason || '—') + '</td><td>' + fmtDate(b.at) + '</td>' +
+            '<td><button class="btn btn-ghost btn-sm" data-remove-ban="' + b._id + '">Remove</button></td></tr>').join('') +
+          '</tbody></table></div>' : '<p class="muted">No active bans. 🎉</p>') + '</div>';
+      $$('[data-remove-ban]').forEach(b => b.addEventListener('click', async () => {
+        await api('/api/admin/bans/' + b.dataset.removeBan, { method: 'DELETE' });
+        toast('✅ Ban removed'); render();
+      }));
     } else if (adminTab === 'reports') {
       const d = await api('/api/admin/reports');
       body.innerHTML = d.reports.length ? d.reports.map(r =>
@@ -1142,12 +1494,19 @@ async function bindAdmin() {
       const s = d.settings;
       body.innerHTML = '<div class="card form-card wide" style="margin:0"><h3>Platform settings</h3><div id="form-msg"></div>' +
         '<form id="settings-form">' +
-        '<label class="field">Telegram contact link (VIP sales)<input name="telegramUrl" value="' + esc(s.telegramUrl) + '" placeholder="https://t.me/yourusername"></label>' +
+        '<label class="field">Your Telegram link (Buy Now Premium goes here)<input name="telegramUrl" value="' + esc(s.telegramUrl) + '" placeholder="https://t.me/yourusername"></label>' +
         '<label class="field">Announcement banner<input name="announcement" value="' + esc(s.announcement) + '" placeholder="Shown at the top of every page"></label>' +
-        '<div class="row2"><label class="field">Free connections/day<input name="freeDailyConnections" type="number" value="' + s.freeDailyConnections + '"></label>' +
-        '<label class="field">VIP connections/day<input name="vipDailyConnections" type="number" value="' + s.vipDailyConnections + '"></label></div>' +
-        '<div class="row2"><label class="field">Free messages/day<input name="freeDailyMessages" type="number" value="' + s.freeDailyMessages + '"></label>' +
-        '<label class="field">VIP messages/day<input name="vipDailyMessages" type="number" value="' + s.vipDailyMessages + '"></label></div>' +
+        '<div class="row2"><label class="field">Free connections/day (0 = unlimited)<input name="freeDailyConnections" type="number" value="' + s.freeDailyConnections + '"></label>' +
+        '<label class="field">Premium connections/day (0 = unlimited)<input name="vipDailyConnections" type="number" value="' + s.vipDailyConnections + '"></label></div>' +
+        '<div class="row2"><label class="field">Free messages/day (0 = unlimited)<input name="freeDailyMessages" type="number" value="' + s.freeDailyMessages + '"></label>' +
+        '<label class="field">Premium messages/day (0 = unlimited)<input name="vipDailyMessages" type="number" value="' + s.vipDailyMessages + '"></label></div>' +
+        '<label class="field">Auto-suspend after abuse flags (per 24h)<input name="abuseFlagThreshold" type="number" min="1" value="' + (s.abuseFlagThreshold || 3) + '"></label>' +
+        '<h3 class="mt mb">🎯 Opposite-gender matchmaking</h3>' +
+        '<label class="check"><input type="checkbox" name="oppositeGenderMatching"' + (s.oppositeGenderMatching !== false ? ' checked' : '') + '><span>Prefer opposite-gender / Looking-for matches</span></label>' +
+        '<div class="row2"><label class="field">Opposite-gender target %<input name="oppositeGenderTargetPct" type="number" min="0" max="100" value="' + (s.oppositeGenderTargetPct == null ? 75 : s.oppositeGenderTargetPct) + '"></label>' +
+        '<label class="field">Wait for preferred gender (seconds)<input name="preferredWaitSeconds" type="number" min="0" max="120" value="' + (s.preferredWaitSeconds == null ? 10 : s.preferredWaitSeconds) + '"></label></div>' +
+        '<p class="muted mb">Males looking for females (and vice versa) are matched first; after the wait, anyone available is used so nobody waits forever. Real ratio depends on who is online — no fake profiles.</p>' +
+        '<p class="muted mb">✈️ Telegram admin bot: ' + (d.telegramBot ? (d.telegramClaimed ? 'connected ✅ — signup/login/report/abuse alerts go to your Telegram.' : 'token set but unclaimed — message your bot /start, then set TELEGRAM_ADMIN_CHAT_ID in Render.') : 'off — set TELEGRAM_BOT_TOKEN in Render env to enable alerts + #ban commands (see README).') + '</p>' +
         '<label class="check"><input type="checkbox" name="maintenance"' + (s.maintenance ? ' checked' : '') + '><span>Maintenance mode (only admins can log in)</span></label>' +
         '<button class="btn btn-primary" type="submit">Save settings</button></form></div>';
       $('#settings-form').addEventListener('submit', async e => {
@@ -1160,7 +1519,10 @@ async function bindAdmin() {
               telegramUrl: f.get('telegramUrl'), announcement: f.get('announcement'),
               freeDailyConnections: f.get('freeDailyConnections'), vipDailyConnections: f.get('vipDailyConnections'),
               freeDailyMessages: f.get('freeDailyMessages'), vipDailyMessages: f.get('vipDailyMessages'),
-              maintenance: !!f.get('maintenance'),
+              maintenance: !!f.get('maintenance'), abuseFlagThreshold: f.get('abuseFlagThreshold'),
+              oppositeGenderMatching: !!f.get('oppositeGenderMatching'),
+              oppositeGenderTargetPct: f.get('oppositeGenderTargetPct'),
+              preferredWaitSeconds: f.get('preferredWaitSeconds'),
             }),
           });
           state.config = Object.assign({}, state.config, r.settings);
@@ -1182,8 +1544,8 @@ async function bindAdmin() {
     } else if (adminTab === 'setup') {
       body.innerHTML = '<div class="card prose" style="max-width:none"><h2 style="margin-top:0">🚀 Go-live checklist</h2>' +
         '<ul><li>✅ Register first — that account is admin (you).</li>' +
-        '<li>✈️ Settings tab: add your Telegram link so users can buy VIP codes.</li>' +
-        '<li>🎟️ VIP Codes tab: generate codes (e.g. 30 days) and sell them via Telegram.</li>' +
+        '<li>✈️ Settings tab: add your Telegram link so users can buy Premium codes.</li>' +
+        '<li>🎟️ Premium Codes tab: generate codes (e.g. 30 days) and sell them via Telegram.</li>' +
         '<li>🗄️ Hosting: set DATABASE_URL (free Neon Postgres) so accounts survive restarts. See README.md in the code package.</li>' +
         '<li>📹 Video reliability: add TURN_URL / TURN_USERNAME / TURN_CREDENTIAL env vars (free tier at Metered.ca) — STUN alone fails on some networks.</li>' +
         '<li>🎞️ GIFs: add a free TENOR_API_KEY env var.</li>' +
@@ -1198,13 +1560,14 @@ async function bindAdmin() {
     return '<tr><td><b>' + esc(u.username) + '</b><br><span class="muted">' + esc(u.displayName) + '</span></td>' +
       '<td>' + esc(u.email) + '</td><td>' + esc(u.country || '—') + '</td><td>' + esc(u.role) + '</td>' +
       '<td><span class="pill ' + (u.status === 'active' ? 'pill-green' : 'pill-red') + '">' + esc(u.status) + '</span></td>' +
-      '<td>' + (u.vip ? '<span class="pill pill-gold">VIP · ' + fmtDate(u.vipUntil) + '</span>' : '—') + '</td>' +
+      '<td>' + (u.vip ? '<span class="pill pill-gold">Premium · ' + fmtDate(u.vipUntil) + '</span>' : '—') + '</td>' +
+      '<td>' + esc(u.lastIp || '—') + '<br><span class="muted">' + (u.deviceCount || 0) + ' device(s) · ' + (u.flags24h || 0) + ' flag(s)/24h</span></td>' +
       '<td>' + fmtDate(u.createdAt) + '</td>' +
       '<td style="white-space:nowrap">' +
       (u.status === 'active'
         ? '<button class="btn btn-ghost btn-sm" data-user-act="suspended" data-id="' + u.id + '">Suspend</button> <button class="btn btn-danger btn-sm" data-user-act="banned" data-id="' + u.id + '">Ban</button>'
         : '<button class="btn btn-ghost btn-sm" data-user-act="active" data-id="' + u.id + '">Reactivate</button>') +
-      ' <button class="btn btn-ghost btn-sm" data-user-vip="' + u.id + '">+30d VIP</button>' +
+      ' <button class="btn btn-ghost btn-sm" data-user-premium="' + u.id + '">+30d Premium</button>' +
       (u.role === 'admin' ? '' : ' <button class="btn btn-ghost btn-sm" data-user-admin="' + u.id + '">Make admin</button>') +
       '</td></tr>';
   }
@@ -1213,9 +1576,9 @@ async function bindAdmin() {
       await api('/api/admin/users/' + b.dataset.id, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.userAct }) });
       render();
     }));
-    $$('[data-user-vip]').forEach(b => b.addEventListener('click', async () => {
-      await api('/api/admin/users/' + b.dataset.userVip, { method: 'PATCH', body: JSON.stringify({ grantVipDays: 30 }) });
-      toast('👑 VIP granted for 30 days'); render();
+    $$('[data-user-premium]').forEach(b => b.addEventListener('click', async () => {
+      await api('/api/admin/users/' + b.dataset.userPremium, { method: 'PATCH', body: JSON.stringify({ grantPremiumDays: 30 }) });
+      toast('👑 Premium granted for 30 days'); render();
     }));
     $$('[data-user-admin]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm('Make this user an admin? They get full control.')) return;
@@ -1231,10 +1594,16 @@ function render() {
   renderChrome(r);
   const app = $('#app');
   pickerOpen = null;
-  const protectedRoutes = ['dashboard', 'chat', 'video', 'profile', 'settings', 'admin'];
-  if (protectedRoutes.includes(r) && !state.user) {
+  const protectedRoutes = ['dashboard', 'chat', 'video', 'profile', 'settings', 'admin', 'complete-profile'];
+  if ((protectedRoutes.includes(r) || r.indexOf('inbox') === 0) && !state.user) {
     app.innerHTML = viewLogin(); bindLogin();
     toast('🔑 Please log in first.');
+    return;
+  }
+  if (state.user && !state.user.profileComplete &&
+      ['chat', 'video', 'dashboard'].includes(r) || (state.user && !state.user.profileComplete && r.indexOf('inbox') === 0)) {
+    app.innerHTML = viewCompleteProfile(); bindCompleteProfile();
+    toast('📝 Complete your profile to start chatting.');
     return;
   }
   if (r === 'admin' && state.user.role !== 'admin') {
@@ -1249,16 +1618,23 @@ function render() {
     case 'chat': app.innerHTML = viewChat(); bindChat(); break;
     case 'video': app.innerHTML = viewVideo(); bindVideo(); break;
     case 'profile': app.innerHTML = viewProfile(); bindProfile(); break;
-    case 'vip': app.innerHTML = viewVip(); bindVip(); break;
+    case 'complete-profile': app.innerHTML = viewCompleteProfile(); bindCompleteProfile(); break;
+    case 'premium': case 'vip': app.innerHTML = viewPremium(); bindPremium(); break;
+    case 'inbox': app.innerHTML = viewInbox(); bindInbox(); break;
+    default:
+      if (r.indexOf('inbox/') === 0) {
+        const uname = decodeURIComponent(r.slice(6));
+        app.innerHTML = viewDmThread(uname); bindDmThread(uname);
+      } else app.innerHTML = viewHome();
+      break;
     case 'settings': app.innerHTML = viewSettings(); bindSettings(); break;
     case 'safety': app.innerHTML = viewSafety(); break;
     case 'privacy': app.innerHTML = viewPrivacy(); break;
     case 'terms': app.innerHTML = viewTerms(); break;
     case 'contact': app.innerHTML = viewContact(); bindContact(); break;
     case 'admin': app.innerHTML = viewAdmin(); bindAdmin(); break;
-    default: app.innerHTML = viewHome(); break;
   }
-  if (r !== 'chat' && r !== 'video') window.scrollTo({ top: 0 });
+  if (r !== 'chat' && r !== 'video' && r.indexOf('inbox/') !== 0) window.scrollTo({ top: 0 });
   refreshStats();
 }
 window.addEventListener('hashchange', render);
@@ -1269,6 +1645,7 @@ window.addEventListener('hashchange', render);
     const d = await api('/api/me');
     state.user = d.user;
     connectSocket();
+    loadInboxUnread();
   } catch (e) { state.user = null; }
   render();
 })();
