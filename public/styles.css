@@ -71,11 +71,11 @@ main{position:relative;z-index:1;max-width:1180px;margin:auto;padding:28px 20px 
 .section-title{text-align:center;font-size:clamp(26px,4vw,38px);font-weight:900;margin:64px 0 10px}
 .section-sub{text-align:center;color:var(--muted);max-width:600px;margin:0 auto 34px;line-height:1.6}
 .step-num{font-size:44px;font-weight:900;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.vip-banner{margin-top:64px;border-radius:28px;padding:42px 34px;text-align:center;position:relative;overflow:hidden;
+.premium-banner{margin-top:64px;border-radius:28px;padding:42px 34px;text-align:center;position:relative;overflow:hidden;
   background:linear-gradient(135deg,rgba(245,158,11,.22),rgba(139,92,246,.25),rgba(0,194,255,.2));
   border:1px solid rgba(251,191,36,.45)}
-.vip-banner h2{font-size:clamp(26px,4vw,40px);font-weight:900}
-.vip-banner p{color:var(--muted);margin:14px auto 26px;max-width:560px;line-height:1.65}
+.premium-banner h2{font-size:clamp(26px,4vw,40px);font-weight:900}
+.premium-banner p{color:var(--muted);margin:14px auto 26px;max-width:560px;line-height:1.65}
 footer.site{margin-top:80px;border-top:1px solid var(--border);padding:34px 0 10px;text-align:center;color:var(--muted);font-size:14px}
 footer.site a{color:var(--muted);margin:0 10px;text-decoration:none;font-weight:600}
 footer.site a:hover{color:var(--text)}
@@ -100,7 +100,7 @@ select option{background:#14142e;color:#fff}
 .muted{color:var(--muted);line-height:1.6}
 .center{text-align:center}
 .mt{margin-top:20px}.mb{margin-bottom:20px}
-.vip-badge{display:inline-flex;align-items:center;gap:5px;background:linear-gradient(135deg,#f59e0b,#fde68a);
+.premium-badge{display:inline-flex;align-items:center;gap:5px;background:linear-gradient(135deg,#f59e0b,#fde68a);
   color:#451a03;font-size:11px;font-weight:900;letter-spacing:1px;padding:4px 10px;border-radius:999px;
   animation:shine 2.4s ease-in-out infinite}
 @keyframes shine{0%,100%{filter:brightness(1)}50%{filter:brightness(1.25)}}
@@ -228,3 +228,11 @@ code.code{font-family:ui-monospace,Menlo,monospace;background:var(--card2);paddi
 }
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 :focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+
+/* direct inbox */
+.dm-row{display:flex;align-items:center;gap:14px;text-decoration:none;color:var(--text);margin-bottom:12px}
+.dm-row.card{padding:16px 20px}
+.dm-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.dm-main b{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dm-last{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13.5px}
+.dm-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
