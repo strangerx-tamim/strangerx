@@ -1,0 +1,20 @@
+# Render Blueprint — STRANGERX free web service.
+# In Render: New + > Blueprint > connect your GitHub repo containing this folder.
+# Then set DATABASE_URL (from Neon) and SESSION_SECRET in the service's Environment tab.
+services:
+  - type: web
+    name: strangerx
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: APP_URL
+        sync: false
