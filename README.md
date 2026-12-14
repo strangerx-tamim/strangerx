@@ -1,8 +1,8 @@
 # STRANGERX — Meet. Chat. Connect. 👑
 
 A complete random stranger chat platform: real accounts, random **text** and **video**
-(WebRTC) matchmaking, profiles with privacy controls, **VIP activation codes** you sell
-via Telegram, daily limits, report/block moderation, and a full **admin dashboard**.
+(WebRTC) matchmaking, profiles with privacy controls, **Premium activation codes** you sell
+via Telegram, unlimited chat for free and Premium users, report/block moderation, and a full **admin dashboard**.
 18+ only.
 
 **Stack:** Node.js + Express + Socket.IO (realtime + WebRTC signaling) + PostgreSQL.
@@ -49,10 +49,10 @@ You need two free accounts (both sign up with GitHub/Google, no card):
 
 ### Step 4 — Set up your business
 1. Log in → **Admin → Settings** → add your **Telegram link** (`https://t.me/yourusername`).
-   This is where users message you to buy VIP.
-2. **Admin → VIP Codes** → generate codes (e.g. 30 days, 1 use each).
+   This is where users message you to buy Premium.
+2. **Admin → Premium Codes** → generate codes (e.g. 30 days, 1 use each).
 3. When a user pays you (bKash/Nagad/etc. via Telegram), send them one code.
-   They enter it at **VIP → Activate** and VIP turns on instantly, server-side.
+   They enter it at **Premium → Activate** and Premium turns on instantly, server-side.
 4. Share your Render link with friends. 🎉
 
 ### Free-tier honest limits
@@ -92,7 +92,7 @@ real environment variables, so either export them or run:
 
 **Test the full flow:** register account A (becomes admin) in one browser and
 account B in a private/incognito window → both tap **Start Random Chat → Find a
-stranger** → you are matched. In Admin, generate a VIP code and redeem it as B.
+stranger** → you are matched. In Admin, generate a Premium code and redeem it as B.
 
 ---
 
@@ -100,34 +100,111 @@ stranger** → you are matched. In Admin, generate a VIP code and redeem it as B
 
 - **Auth:** scrypt-hashed passwords, HttpOnly session cookies, recovery-code reset,
   account deletion, rate limiting, 18+ confirmation. First account = admin.
-- **Matchmaking:** realtime queue, country/language/interest preferences, VIP
-  priority, never self-match, blocks respected both ways, duplicate/abandoned
+- **Matchmaking:** realtime queue, **Looking for** (Female/Male/Anyone, default
+  opposite gender) with opposite-gender-weighted matching — males looking for
+  females (and vice versa) are matched first, waiting a few seconds for a
+  preferred partner before falling back to anyone available, so most matches
+  follow the preference depending on who is online (no fake profiles, no
+  guaranteed ratio). Country/language/interest preferences, Premium
+  priority within tiers, never self-match, blocks respected both ways, duplicate/abandoned
   sessions cleaned up.
 - **Chat:** typing indicator, delivered/seen, timestamps, emoji picker, sticker
-  packs (Funny/Love/Reactions/Memes/Animals/Gaming/Animated + VIP-only),
+  packs (Funny/Love/Reactions/Memes/Animals/Gaming/Animated + Premium-only),
   GIF search (Tenor, optional), image sharing (blurred until tapped),
   reactions, copy, clear chat, themes/wallpapers/font size/sound/notifications.
-- **VIP:** codes `SX-VIP-YYYY-XXXXXX`, admin-configured duration/uses/expiry,
-  server-side atomic redemption, auto-expiry, profile viewing (privacy-respecting),
-  higher daily limits, priority matching, badge, exclusive stickers.
-- **Daily limits:** connections + messages per day, free vs VIP, reset midnight
-  UTC, enforced on the server. Limit hit → VIP upgrade modal.
+- **Premium:** codes `SX-PREMIUM-YYYY-XXXXXX` (old `SX-VIP-YYYY-XXXXXX` codes still redeem), admin-configured duration/uses/expiry,
+  server-side atomic redemption, auto-expiry,
+  profile viewing (privacy-respecting), **direct inbox messages** to specific users (free users can reply, only Premium can start), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (Admin → Settings → "Your Telegram link").
+- **Unlimited chat:** free and Premium users both chat without daily connection/message caps (admin limit fields treat 0 as unlimited; defaults are 0).
 - **Video:** WebRTC with server signaling, camera/mic toggles, switch camera,
   fullscreen, connection + network-quality indicator. Camera/mic only after the
   user taps Start. STUN built in, TURN via env vars.
-- **Admin:** live stats (real counts only), VIP code management, user
-  suspend/ban/role/VIP grant, reports queue with conversation snapshots,
-  Telegram link, limits, announcement, maintenance mode, contact inbox, audit log.
+- **Complete your profile (mandatory):** after signup — and on login for
+  existing incomplete accounts — users must add country, a profile picture,
+  gender and display name before random chat/video/DM unlock. Admins complete
+  it too but always keep Admin panel access. Partner photos are blurred for
+  free users (placeholder only; the clear photo is never sent to them) —
+  tapping shows “Unlock this benefit with Premium” + Buy Now Premium.
+  Premium sees the clear photo only if the partner's privacy allows it.
+- **Hidden codenames:** in random text/video chat your real name/username is
+  never shown — partners see a random alias (e.g. “Silent Fox #4821”) that
+  changes every match, in headers, typing indicator and system messages.
+  Identity is revealed only via Premium profile viewing (privacy-allowed
+  fields) and the Premium DM inbox. Free partners' API payloads contain the
+  alias only.
+- **Admin:** live stats (real counts only, incl. matches today by gender pair
+  and opposite-gender %), opposite-gender matching toggle/target %/wait
+  seconds in Settings, Premium code management, user
+  suspend/ban/role/Premium grant, reports queue with conversation snapshots,
+  Telegram link, chat-limit fields (0 = unlimited), announcement, maintenance mode, contact inbox, audit log.
 - **Safety:** 18+ gate, report/block, anti-spam rate limits, image type/size
   checks, no permanent chat storage (only report snapshots), Terms/Privacy/Safety pages.
 
 ## 🗄️ Database
 Tables auto-create on boot: `sx_users`, `sx_sessions`, `sx_vip_codes`,
 `sx_reports`, `sx_blocks`, `sx_usage`, `sx_audit`, `sx_contact_messages`,
-`sx_settings` (JSONB rows — simple and reliable at this scale; see
+`sx_settings`, `sx_bans`, `sx_flags`, `sx_dm_messages` (JSONB rows — simple and reliable at this scale; see
 `schema.sql` for the relational layout if you outgrow it).
 
 ## ⚖️ Before public launch
 Check your country's laws for 18+ chat platforms (age assurance, privacy,
 content moderation). Add automated image/text moderation and a real email
 service as you grow. This code is a strong starting point, not legal advice.
+
+
+---
+
+## ✈️ Telegram admin bot + high-security moderation
+
+Get instant Telegram alerts and ban abusers from your phone:
+
+- **Alerts:** every new signup (username, email, country, age, IP), every login
+  (username, IP, time), reports filed (with conversation snapshot), flagged
+  abusive/harassing messages, Premium code redemptions, and ban/unban actions.
+- **Abuse filter:** chat messages are scanned server-side for English + Bangla
+  (script and romanized) profanity, sexual harassment/solicitation, threats,
+  and contact-info sharing (phone numbers, WhatsApp/Telegram handles, emails).
+  Flagged messages alert you instantly; repeat offenders are **auto-suspended**
+  (default: 3 flags in 24h — change it in Admin → Settings).
+- **Bans that stick:** banning a user (Admin panel or Telegram `#ban username`)
+  blocks their **account + known IPs + device fingerprints**. Register, login
+  and socket connections from a banned IP/device are rejected. Manage bans in
+  Admin → Bans. (Determined users can still switch network/device/VPN — no
+  website can fully prevent that — but casual ban evasion is blocked.)
+
+### Setup (5 minutes, free)
+1. In Telegram, open **@BotFather** → send `/newbot` → pick a name and a
+   username ending in `bot` → copy the **bot token**.
+2. Render → your service → **Environment** → add
+   `TELEGRAM_BOT_TOKEN` = the token → deploy/restart.
+3. Open your new bot in Telegram and send `/start`. It replies with **your
+   chat ID**.
+4. Render → Environment → add `TELEGRAM_ADMIN_CHAT_ID` = that ID → redeploy.
+   Now only your chat receives alerts and can run commands.
+5. Send `/help` to the bot. Commands: `#ban <username>`, `/ban`, `/unban`,
+   `/user`, `/users`, `/online`, `/stats`, `/reports`.
+
+### 👑 Grant / remove Premium from Telegram (by email)
+When a buyer pays you on Telegram, ask for the **email they signed up with**,
+then send your bot one line:
+
+- `buyer@mail.com #VIP` → Premium for **30 days**
+- `buyer@mail.com #Premium 90` → Premium for **90 days** (any number of days)
+- `buyer@mail.com #notVIP` → remove Premium immediately
+  (also `#notPremium`, `#removePremium`, `/premium <email> [days]`, `/unpremium <email>`)
+
+The bot replies confirming the username, email and expiry date, and the
+user's site updates to Premium instantly if they are online. Unknown emails
+get a "not found" reply. Only your admin chat can do this.
+
+The bot uses long polling, so no webhook/public URL setup is needed and it
+works on Render's free tier (alerts pause while the free service sleeps and
+resume on wake). If `TELEGRAM_BOT_TOKEN` is unset, the bot is off and the
+site works normally.
+
+**Privacy note:** alerts go only to your private admin chat. They contain
+signup/login details (including email and IP), report snapshots, and excerpts
+of flagged messages — that is the point of moderation alerts, so keep your
+Telegram account secure (enable two-step verification). Other users never see
+each other's emails or IPs in the chat UI. The privacy page discloses the IP /
+hashed device fingerprint / Telegram alerts to users.
