@@ -17,7 +17,7 @@ const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
 /* ---------------- storage layer ----------------
    Collections are stored as JSONB rows in Postgres (one table per collection,
    auto-created on boot) or in a local JSON file. In-memory cache, write-through. */
-const COLLECTIONS = ['users', 'sessions', 'vip_codes', 'reports', 'blocks', 'usage', 'audit', 'contact_messages'];
+const COLLECTIONS = ['users', 'sessions', 'vip_codes', 'reports', 'blocks', 'usage', 'audit', 'contact_messages', 'bans', 'flags', 'dm_messages', 'matches'];
 const store = { data: {}, settings: null, pool: null, file: null };
 COLLECTIONS.forEach(c => { store.data[c] = new Map(); });
 
@@ -53,12 +53,21 @@ async function storeInit() {
   }
   if (!store.settings) { store.settings = defaultSettings(); await saveSettings(); }
   store.settings = Object.assign(defaultSettings(), store.settings);
+  if (!store.settings.unlimitedChatV1) {
+    /* Chat is unlimited for free and Premium users: clear old daily caps once. */
+    store.settings.freeDailyConnections = 0; store.settings.vipDailyConnections = 0;
+    store.settings.freeDailyMessages = 0; store.settings.vipDailyMessages = 0;
+    store.settings.unlimitedChatV1 = true;
+    await saveSettings();
+  }
 }
 function defaultSettings() {
   return {
     telegramUrl: '', announcement: '', maintenance: false,
-    freeDailyConnections: 10, vipDailyConnections: 100,
-    freeDailyMessages: 300, vipDailyMessages: 10000,
+    freeDailyConnections: 0, vipDailyConnections: 0,
+    freeDailyMessages: 0, vipDailyMessages: 0, /* 0 = unlimited chat for everyone */
+    abuseFlagThreshold: 3, telegramOffset: 0,
+    oppositeGenderMatching: true, oppositeGenderTargetPct: 75, preferredWaitSeconds: 10,
   };
 }
 let fileSaveTimer = null;
@@ -112,9 +121,360 @@ function verifySecret(secret, salt, hash) {
   return h.length === orig.length && crypto.timingSafeEqual(h, orig);
 }
 const isVip = u => !!(u && u.vipUntil && u.vipUntil > now());
+const hasPremium = u => !!(u && (isVip(u) || u.role === 'admin')); /* admins get Premium features */
+/* Gender + Looking-for. Categories are only for matchmaking preference;
+   display values stay as the user chose them. */
+const GENDER_VALUES = ['Male', 'Female', 'Other', 'Prefer not to say'];
+function normalizeGender(v) {
+  const g = clean(v, 30).toLowerCase();
+  if (g === 'male' || g === 'm' || g === 'man') return 'male';
+  if (g === 'female' || g === 'f' || g === 'woman') return 'female';
+  if (!g || g.includes('prefer not')) return 'unknown';
+  return 'other';
+}
+function normalizeLookingFor(v, ownGender) {
+  const x = clean(v, 30).toLowerCase();
+  if (x === 'female' || x === 'male' || x === 'anyone') return x;
+  const own = normalizeGender(ownGender);
+  return own === 'male' ? 'female' : own === 'female' ? 'male' : 'anyone';
+}
+function missingProfileFields(user) {
+  const missing = [];
+  if (!user) return ['country', 'profile picture', 'gender'];
+  if (!clean(user.country, 60)) missing.push('country');
+  if (!user.avatar) missing.push('profile picture');
+  if (!GENDER_VALUES.includes(user.gender)) missing.push('gender');
+  if (!clean(user.displayName, 40)) missing.push('display name');
+  if (!user.age || user.age < 18) missing.push('age (18+)');
+  return missing;
+}
+const profileComplete = user => missingProfileFields(user).length === 0;
+const genderPairKey = (a, b) => {
+  const x = normalizeGender(a && a.gender), y = normalizeGender(b && b.gender);
+  if ((x === 'male' && y === 'female') || (x === 'female' && y === 'male')) return 'mf';
+  if (x === 'male' && y === 'male') return 'mm';
+  if (x === 'female' && y === 'female') return 'ff';
+  return 'other';
+};
 function audit(actor, action, details) {
   put('audit', { _id: uid(), actor: actor ? actor.username : 'system', action, details: clean(details, 500), at: now() }).catch(() => {});
 }
+
+/* ---------------- security: IP/device bans, abuse filter, Telegram bot ---------------- */
+function normalizeIp(ip) {
+  let v = clean(ip, 80).split(',')[0].trim();
+  if (v.startsWith('::ffff:')) v = v.slice(7);
+  return v;
+}
+const reqIp = req => normalizeIp(req.ip || (req.headers && req.headers['x-forwarded-for']) || '');
+function socketIp(socket) {
+  const h = socket.handshake || {};
+  return normalizeIp((h.headers && h.headers['x-forwarded-for']) || h.address || '');
+}
+function cleanDeviceId(v) {
+  const d = clean(v, 64).toLowerCase();
+  return /^[a-f0-9]{16,64}$/.test(d) ? d : '';
+}
+const BANNED_MSG = 'You are banned from STRANGERX. This device/IP can no longer access the site.';
+function findBan(ip, deviceId, user) {
+  return all('bans').find(b => b.active && (
+    (b.type === 'ip' && ip && b.value === ip) ||
+    (b.type === 'device' && deviceId && b.value === deviceId) ||
+    (b.type === 'account' && user && b.value === user._id)
+  )) || null;
+}
+function isRecordableIp(ip) {
+  /* Never record/ban loopback or private proxy addresses — only public IPs. */
+  return !!ip && !/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fe80:)/i.test(ip);
+}
+async function recordAccess(user, ip, deviceId) {
+  if (!user) return;
+  if (!isRecordableIp(ip)) ip = '';
+  user.knownIps = Array.isArray(user.knownIps) ? user.knownIps : [];
+  user.devices = Array.isArray(user.devices) ? user.devices : [];
+  let changed = false;
+  if (ip && !user.knownIps.includes(ip)) { user.knownIps.push(ip); user.knownIps = user.knownIps.slice(-10); changed = true; }
+  if (deviceId && !user.devices.includes(deviceId)) { user.devices.push(deviceId); user.devices = user.devices.slice(-10); changed = true; }
+  if (ip && user.lastIp !== ip) { user.lastIp = ip; changed = true; }
+  if (deviceId && user.lastDevice !== deviceId) { user.lastDevice = deviceId; changed = true; }
+  user.lastSeen = now();
+  if (changed) await put('users', user);
+}
+async function addBan(type, value, user, source, reason) {
+  if (!value) return null;
+  if (type === 'ip' && !isRecordableIp(value)) return null;
+  let ban = all('bans').find(b => b.type === type && b.value === value);
+  if (!ban) {
+    ban = { _id: uid(), type, value, userId: user ? user._id : null,
+      username: user ? user.username : '', source, reason: clean(reason, 300), at: now(), active: true };
+    await put('bans', ban);
+  } else if (!ban.active) {
+    ban.active = true; ban.source = source; ban.reason = clean(reason, 300); ban.at = now();
+    if (user) { ban.userId = user._id; ban.username = user.username; }
+    await put('bans', ban);
+  }
+  return ban;
+}
+async function banUser(user, source, reason) {
+  user.status = 'banned';
+  await put('users', user);
+  await addBan('account', user._id, user, source, reason);
+  for (const ip of (user.knownIps || [])) await addBan('ip', ip, user, source, reason);
+  if (user.lastIp) await addBan('ip', user.lastIp, user, source, reason);
+  for (const d of (user.devices || [])) await addBan('device', d, user, source, reason);
+  if (user.lastDevice) await addBan('device', user.lastDevice, user, source, reason);
+  for (const sess of all('sessions').filter(x => x.userId === user._id)) await del('sessions', sess._id);
+  disconnectUserSockets(user._id, BANNED_MSG);
+  audit(null, 'user-banned', user.username + ' via ' + source + (reason ? ' — ' + reason : ''));
+  tgAlert('⛔ BANNED @' + user.username + '\nVia: ' + source + (reason ? '\nReason: ' + reason : '') +
+    '\nAccount + ' + (user.knownIps || []).length + ' IP(s) + ' + (user.devices || []).length + ' device(s) blocked.');
+}
+async function unbanUser(user, source) {
+  if (user.status === 'banned') user.status = 'active';
+  await put('users', user);
+  const values = new Set([user._id, ...(user.knownIps || []), user.lastIp, ...(user.devices || []), user.lastDevice].filter(Boolean));
+  for (const ban of all('bans').filter(b => b.active && (b.userId === user._id || values.has(b.value)))) {
+    ban.active = false; ban.unbannedAt = now(); await put('bans', ban);
+  }
+  audit(null, 'user-unbanned', user.username + ' via ' + source);
+  tgAlert('✅ UNBANNED @' + user.username + '\nVia: ' + source);
+}
+
+/* Abuse filter: English + Bangla (script & romanized). Whole-word/phrase
+   matching to avoid false positives from short substrings. */
+const ABUSE_RULES = [
+  { category: 'profanity', patterns: [
+    /\b(fuck|fucking|fucker|motherfucker|bitch|slut|whore|bastard|asshole|cunt|dickhead)\b/i,
+    /\b(khanki|magi|chudi|choda|chudbo|harami|kutta|beshya|baler|shala|shali)\b/i,
+    /(খানকি|মাগী|চুদ|হারামি|কুত্তা|বেশ্যা|শালা|শালি|বালের)/,
+  ]},
+  { category: 'sexual-harassment', patterns: [
+    /\b(send|show|give)\b[^.]{0,25}\b(nudes?|nude pics?|boobs?|breasts?|pussy|dick pics?|body pics?)\b/i,
+    /\b(sex chat|video sex|lets have sex|let's have sex|i want sex|sex with me|horny|masturbat\w*|blowjob|handjob|touch yourself|show your body|open your camera and show)\b/i,
+    /\b(nongno chobi|nengta chobi|sex korbi|sex koro|sex korba|shorir dekha|video te khul|camera khule dekha|dudh dekha)\b/i,
+    /(নগ্ন ছবি|নেংটা ছবি|সেক্স কর|শরীর দেখা|ভিডিওতে খুল|ক্যামেরা খুলে দেখা|দুধ দেখা)/,
+  ]},
+  { category: 'threats', patterns: [
+    /\b(i will kill you|i'll kill you|kill you|murder you|rape you|i will find you|find your address|acid attack|beat you up|bomb your)\b/i,
+    /\b(mere felbo|khun korbo|dhorshon korbo|acid marbo|thikana de|bari chine|mere felmu)\b/i,
+    /(মেরে ফেলব|খুন করব|ধর্ষণ করব|এসিড মারব|ঠিকানা দে|বাড়ি চিনি)/,
+  ]},
+  { category: 'contact-sharing', patterns: [
+    /(\+?880|0)1[3-9][\s-]?\d{4}[\s-]?\d{4}\b/,
+    /\+\d{1,3}[\s-]?\d{4,}[\s-]?\d{3,}\b/,
+    /\b(whatsapp|whats app|telegram|imo|viber)\b[^.]{0,30}(@[a-z0-9_]{3,}|\+?\d[\d\s-]{6,}\d)/i,
+    /(t\.me|wa\.me|telegram\.me)\/[a-z0-9_]+/i,
+    /\b(my number is|amar number|number ta nao|call me on|phone number)\b/i,
+    /(আমার নম্বর|নম্বরটা নাও|হোয়াটসঅ্যাপে আসো|টেলিগ্রামে আসো)/,
+    /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i,
+  ]},
+];
+function detectAbuse(text) {
+  const t = String(text || '').replace(/[\u200b-\u200f\ufeff]/g, ' ');
+  const categories = [];
+  for (const rule of ABUSE_RULES) {
+    if (rule.patterns.some(re => re.test(t))) categories.push(rule.category);
+  }
+  return { flagged: categories.length > 0, categories };
+}
+async function flagMessage(user, partner, text, detection, context) {
+  const flag = { _id: uid(), userId: user._id, username: user.username,
+    partner: partner ? partner.username : '', categories: detection.categories,
+    excerpt: clean(text, 300), at: now() };
+  await put('flags', flag);
+  const recent = all('flags').filter(f => f.userId === user._id && f.at > now() - 24 * 3600 * 1000).length;
+  const threshold = Math.max(1, parseInt(store.settings.abuseFlagThreshold, 10) || 3);
+  tgAlert('🚨 FLAGGED MESSAGE' + (context ? ' (' + context + ')' : '') + '\nFrom: @' + user.username +
+    (partner ? '\nTo: @' + partner.username : '') +
+    '\nCategory: ' + detection.categories.join(', ') +
+    '\nFlags (24h): ' + recent + '/' + threshold +
+    '\nMessage: ' + flag.excerpt +
+    '\nBan with: #ban ' + user.username);
+  audit(user, 'message-flagged', detection.categories.join(','));
+  if (recent >= threshold && user.role !== 'admin' && user.status === 'active') {
+    user.status = 'suspended';
+    await put('users', user);
+    for (const sess of all('sessions').filter(x => x.userId === user._id)) await del('sessions', sess._id);
+    disconnectUserSockets(user._id, 'Your account was auto-suspended for repeated abusive messages.');
+    audit(null, 'auto-suspended', user.username + ' (' + recent + ' flags/24h)');
+    tgAlert('🛑 AUTO-SUSPENDED @' + user.username + ' — ' + recent + ' flagged messages in 24h.\nBan fully with: #ban ' + user.username);
+    return { flag, recent, autoSuspended: true };
+  }
+  return { flag, recent, autoSuspended: false };
+}
+
+/* Telegram admin bot (long polling — no webhook URL needed on Render free).
+   Only TELEGRAM_ADMIN_CHAT_ID can command or receive alerts. */
+const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const TG_ADMIN = clean(process.env.TELEGRAM_ADMIN_CHAT_ID, 40);
+const TG_BASE = (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/$/, '');
+const tgConfigured = () => !!TG_TOKEN;
+async function tgSend(chatId, text) {
+  if (!TG_TOKEN || !chatId) return false;
+  try {
+    const r = await fetch(TG_BASE + '/bot' + TG_TOKEN + '/sendMessage', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 3900) }),
+    });
+    return r.ok;
+  } catch (e) { console.error('[telegram] send failed:', e.message); return false; }
+}
+function tgAlert(text) {
+  if (!TG_TOKEN || !TG_ADMIN) return;
+  tgSend(TG_ADMIN, text).catch(() => {});
+}
+const tgTime = ts => new Date(ts || now()).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+function parseTelegramCommand(text) {
+  const t = clean(text, 300);
+  const emailMatch = t.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+  const email = emailMatch ? emailMatch[0].toLowerCase() : null;
+  /* Premium grant/revoke by email: "someone@mail.com #VIP", "#Premium 90 someone@mail.com",
+     "someone@mail.com #notVIP", "#notPremium", "#removePremium", /premium, /unpremium.
+     Revoke hashtags are checked first because #notVIP also contains "VIP". */
+  if (email && /#\s*(notvip|notpremium|removevip|removepremium)\b/i.test(t))
+    return { cmd: 'revokePremium', email };
+  let m = t.match(/^\/(unpremium|notpremium)\s+(\S+)\s*$/i);
+  if (m && email) return { cmd: 'revokePremium', email };
+  if (email) {
+    m = t.match(/#\s*(?:vip|premium)\b\s*(\d{1,4})?/i);
+    if (m) return { cmd: 'grantPremium', email, days: m[1] ? parseInt(m[1], 10) : 30 };
+    m = t.match(/^\/premium\s+\S+(?:\s+(\d{1,4}))?\s*$/i);
+    if (m) return { cmd: 'grantPremium', email, days: m[1] ? parseInt(m[1], 10) : 30 };
+  }
+  m = t.match(/^#ban\s+@?([a-zA-Z0-9_]{3,24})\s*(.*)$/i);
+  if (m) return { cmd: 'ban', arg: m[1], rest: clean(m[2], 200) };
+  m = t.match(/^\/(ban|unban|user)\s+@?([a-zA-Z0-9_]{3,24})\s*(.*)$/i);
+  if (m) return { cmd: m[1].toLowerCase(), arg: m[2], rest: clean(m[3], 200) };
+  m = t.match(/^\/(start|help|users|online|stats|reports)\b/i);
+  if (m) return { cmd: m[1].toLowerCase() };
+  return null;
+}
+async function grantPremiumByEmail(email, days, source) {
+  const target = all('users').find(u => u.email === email) || null;
+  if (!target) return null;
+  const d = Math.min(Math.max(parseInt(days, 10) || 30, 1), 3650);
+  target.vipUntil = (isVip(target) ? target.vipUntil : now()) + d * 24 * 3600 * 1000;
+  await put('users', target);
+  audit(null, 'premium-granted', target.username + ' <' + email + '> +' + d + 'd via ' + source);
+  emitToUser(target._id, 'premiumUpdated', { vip: true, vipUntil: target.vipUntil });
+  return { user: target, days: d };
+}
+async function revokePremiumByEmail(email, source) {
+  const target = all('users').find(u => u.email === email) || null;
+  if (!target) return null;
+  target.vipUntil = null;
+  await put('users', target);
+  audit(null, 'premium-revoked', target.username + ' <' + email + '> via ' + source);
+  emitToUser(target._id, 'premiumUpdated', { vip: false, vipUntil: null });
+  return target;
+}
+const TG_HELP = '🛡️ STRANGERX Admin Bot\n' +
+  '👑 Premium by email:\n' +
+  '<email> #VIP — grant Premium 30 days (e.g. a@mail.com #VIP)\n' +
+  '<email> #Premium 90 — grant Premium for 90 days\n' +
+  '<email> #notVIP — remove Premium (also #notPremium / #removePremium)\n' +
+  '/premium <email> [days] · /unpremium <email>\n' +
+  '#ban <username> — ban account + IPs + devices\n' +
+  '/ban <username> [reason]\n/unban <username>\n/user <username> — user info\n' +
+  '/users — recent signups\n/online — online now\n/stats — platform stats\n' +
+  '/reports — open reports\n/help — this menu';
+async function handleTelegramCommand(text, chatId) {
+  if (!TG_ADMIN) {
+    return '👋 STRANGERX admin bot is not claimed yet.\nYour chat ID is: ' + chatId +
+      '\nSet TELEGRAM_ADMIN_CHAT_ID=' + chatId + ' in Render → Environment, then redeploy. Only this chat will receive alerts and run commands.';
+  }
+  if (String(chatId) !== String(TG_ADMIN)) return null; // never accept other chats
+  const parsed = parseTelegramCommand(text);
+  if (!parsed) return 'Unknown command.\n\n' + TG_HELP;
+  if (parsed.cmd === 'start' || parsed.cmd === 'help') return TG_HELP;
+  if (parsed.cmd === 'grantPremium') {
+    const r = await grantPremiumByEmail(parsed.email, parsed.days, 'telegram');
+    if (!r) return '❌ No account found with email ' + parsed.email + '. Ask them to sign up on STRANGERX first, then send the hashtag again.';
+    return '👑 Premium GRANTED\n@' + r.user.username + '\nEmail: ' + r.user.email +
+      '\nAdded: ' + r.days + ' days\nPremium until: ' + tgTime(r.user.vipUntil) +
+      '\nRemove anytime with: ' + r.user.email + ' #notVIP';
+  }
+  if (parsed.cmd === 'revokePremium') {
+    const target = await revokePremiumByEmail(parsed.email, 'telegram');
+    if (!target) return '❌ No account found with email ' + parsed.email + '.';
+    return '👑 Premium REMOVED\n@' + target.username + '\nEmail: ' + target.email +
+      '\nThey are a free member again (chat stays unlimited).';
+  }
+  if (parsed.cmd === 'online') return '🟢 Online now: ' + onlineCount() + '\nActive chats: ' + rooms.size;
+  if (parsed.cmd === 'stats') {
+    const users = all('users');
+    return '📊 STRANGERX stats\nRegistered: ' + users.length + '\nOnline: ' + onlineCount() +
+      '\nActive chats: ' + rooms.size + '\nPremium: ' + users.filter(isVip).length +
+      '\nBanned accounts: ' + users.filter(u => u.status === 'banned').length +
+      '\nActive bans (IP/device/account): ' + all('bans').filter(b => b.active).length +
+      '\nOpen reports: ' + all('reports').filter(r => r.status === 'open').length +
+      '\nFlags (24h): ' + all('flags').filter(f => f.at > now() - 24 * 3600 * 1000).length;
+  }
+  if (parsed.cmd === 'users') {
+    const recent = [...all('users')].sort((a, b) => b.createdAt - a.createdAt).slice(0, 15);
+    if (!recent.length) return 'No users yet.';
+    return '👥 Recent signups\n' + recent.map(u =>
+      '@' + u.username + ' · ' + (u.country || '—') + ' · ' + u.status + (isVip(u) ? ' · Premium' : '') +
+      ' · ' + tgTime(u.createdAt)).join('\n');
+  }
+  if (parsed.cmd === 'reports') {
+    const open = all('reports').filter(r => r.status === 'open')
+      .sort((a, b) => b.createdAt - a.createdAt).slice(0, 10);
+    if (!open.length) return '🎉 No open reports.';
+    return '🚩 Open reports\n' + open.map(r =>
+      '@' + r.reporter + ' → @' + r.reported + ': ' + r.reason + ' (' + tgTime(r.createdAt) + ')' +
+      '\n  Ban: #ban ' + r.reported).join('\n');
+  }
+  const target = findByUsername(parsed.arg);
+  if (!target) return '❌ No user named @' + parsed.arg + '.';
+  if (parsed.cmd === 'user') {
+    const flags24 = all('flags').filter(f => f.userId === target._id && f.at > now() - 24 * 3600 * 1000).length;
+    return '👤 @' + target.username + '\nEmail: ' + target.email + '\nCountry: ' + (target.country || '—') +
+      '\nAge: ' + target.age + '\nRole: ' + target.role + ' · Status: ' + target.status +
+      '\nPremium: ' + (isVip(target) ? 'until ' + tgTime(target.vipUntil) : 'no') +
+      '\nJoined: ' + tgTime(target.createdAt) + '\nLast IP: ' + (target.lastIp || '—') +
+      '\nKnown IPs: ' + (target.knownIps || []).length + ' · Devices: ' + (target.devices || []).length +
+      '\nFlags (24h): ' + flags24;
+  }
+  if (parsed.cmd === 'ban') {
+    if (target.role === 'admin') return '❌ @' + target.username + ' is an admin and cannot be banned by bot.';
+    await banUser(target, 'telegram', parsed.rest || 'Banned by admin via Telegram');
+    return '⛔ Banned @' + target.username + ' — account, IPs and devices blocked, live session disconnected.';
+  }
+  if (parsed.cmd === 'unban') {
+    await unbanUser(target, 'telegram');
+    return '✅ Unbanned @' + target.username + ' — account, IPs and devices unblocked.';
+  }
+  return TG_HELP;
+}
+let tgPolling = false;
+async function tgPollOnce() {
+  const offset = parseInt(store.settings.telegramOffset, 10) || 0;
+  const r = await fetch(TG_BASE + '/bot' + TG_TOKEN + '/getUpdates?timeout=25&offset=' + offset);
+  const data = await r.json();
+  if (!data || !data.ok || !Array.isArray(data.result)) return;
+  for (const upd of data.result) {
+    store.settings.telegramOffset = upd.update_id + 1;
+    const msg = upd.message;
+    if (msg && msg.chat && typeof msg.text === 'string') {
+      const reply = await handleTelegramCommand(msg.text, msg.chat.id);
+      if (reply) await tgSend(msg.chat.id, reply);
+    }
+  }
+  if (data.result.length) await saveSettings();
+}
+function startTelegram() {
+  if (!TG_TOKEN || tgPolling) return;
+  tgPolling = true;
+  console.log('[STRANGERX] Telegram admin bot polling' + (TG_ADMIN ? ' (admin chat locked).' : ' (unclaimed — /start returns chat ID).'));
+  (async () => {
+    while (tgPolling) {
+      try { await tgPollOnce(); }
+      catch (e) { console.error('[telegram] poll error:', e.message); await new Promise(r => setTimeout(r, 5000)); }
+    }
+  })();
+}
+
 /* simple in-memory rate limiter */
 const rlBuckets = new Map();
 function rateLimit(key, limit, windowMs) {
@@ -129,6 +489,7 @@ function usageFor(userId) {
   if (!u) { u = { _id: id, userId, date: todayUTC(), connections: 0, messages: 0 }; store.data.usage.set(id, u); }
   return u;
 }
+const overLimit = (used, limit) => limit > 0 && used >= limit; /* 0 = unlimited */
 function limitsFor(user) {
   const s = store.settings;
   return isVip(user)
@@ -138,7 +499,7 @@ function limitsFor(user) {
 function publicProfile(user, viewer) {
   if (!user) return null;
   const self = viewer && viewer._id === user._id;
-  const canSee = self || isVip(viewer);
+  const canSee = self || hasPremium(viewer);
   const p = user.privacy || {};
   const out = {
     id: user._id, username: user.username, displayName: user.displayName || user.username,
@@ -161,7 +522,9 @@ function selfProfile(user) {
   const u = publicProfile(user, user);
   const usage = usageFor(user._id);
   return Object.assign(u, {
-    email: user.email, age: user.age, gender: user.gender || '', privacy: user.privacy || {},
+    email: user.email, age: user.age, gender: user.gender || '',
+    lookingFor: normalizeLookingFor(user.lookingFor, user.gender), privacy: user.privacy || {},
+    profileComplete: profileComplete(user), missingProfileFields: missingProfileFields(user),
     vipUntil: user.vipUntil || null, status: user.status,
     usage: { connections: usage.connections, messages: usage.messages },
     limits: limitsFor(user),
@@ -209,6 +572,7 @@ function authUser(req) { return userFromToken(parseCookies(req).sx_session); }
 function requireAuth(req, res, next) {
   const u = authUser(req);
   if (!u) return res.status(401).json({ error: 'Please log in first.' });
+  if (u.role !== 'admin' && findBan(reqIp(req), '', u)) return res.status(403).json({ error: BANNED_MSG });
   if (u.status === 'suspended') return res.status(403).json({ error: 'Your account is suspended. Contact the administrator.' });
   if (store.settings.maintenance && u.role !== 'admin')
     return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
@@ -229,7 +593,11 @@ app.get('/api/config', (req, res) => res.json({
   maintenance: store.settings.maintenance,
   freeDailyConnections: store.settings.freeDailyConnections,
   vipDailyConnections: store.settings.vipDailyConnections,
+  premiumDailyConnections: store.settings.vipDailyConnections,
   gifEnabled: !!process.env.TENOR_API_KEY,
+  oppositeGenderMatching: store.settings.oppositeGenderMatching !== false,
+  oppositeGenderTargetPct: store.settings.oppositeGenderTargetPct,
+  preferredWaitSeconds: store.settings.preferredWaitSeconds,
 }));
 app.get('/api/stats', (req, res) => res.json({
   online: onlineCount(), registered: all('users').length, activeChats: rooms.size,
@@ -246,6 +614,8 @@ app.post('/api/register', async (req, res) => {
   try {
     if (!rateLimit('reg:' + req.ip, 10, 3600 * 1000)) return res.status(429).json({ error: 'Too many registrations. Try again later.' });
     const b = req.body || {};
+    const regIp = reqIp(req), regDevice = cleanDeviceId(b.deviceId);
+    if (findBan(regIp, regDevice, null)) return res.status(403).json({ error: BANNED_MSG });
     const email = clean(b.email, 120).toLowerCase();
     const username = clean(b.username, 24);
     const password = String(b.password || '');
@@ -254,6 +624,9 @@ app.post('/api/register', async (req, res) => {
     if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) return res.status(400).json({ error: 'Username must be 3–24 letters, numbers or underscores.' });
     if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
     if (!age || age < 18) return res.status(400).json({ error: 'STRANGERX is 18+ only.' });
+    const gender = clean(b.gender, 30);
+    if (!GENDER_VALUES.includes(gender))
+      return res.status(400).json({ error: 'Please choose your gender (Male, Female, Other, or Prefer not to say).' });
     if (b.confirm18 !== true) return res.status(400).json({ error: 'Please confirm you are 18 or older.' });
     if (findByEmail(email)) return res.status(409).json({ error: 'That email is already registered. Log in instead.' });
     if (findByUsername(username)) return res.status(409).json({ error: 'That username is taken.' });
@@ -264,15 +637,20 @@ app.post('/api/register', async (req, res) => {
     const user = {
       _id: uid(), email, username, displayName: clean(b.displayName, 40) || username,
       passwordSalt: pw.salt, passwordHash: pw.hash, recoverySalt: rec.salt, recoveryHash: rec.hash,
-      age, country: clean(b.country, 60), gender: clean(b.gender, 30), language: clean(b.language, 40),
+      age, country: clean(b.country, 60), gender, lookingFor: normalizeLookingFor(b.lookingFor, gender),
+      language: clean(b.language, 40),
       bio: clean(b.bio, 280),
       interests: Array.isArray(b.interests) ? b.interests.map(i => clean(i, 30)).filter(Boolean).slice(0, 10) : [],
       avatar: '', privacy: { photo: true, bio: true, country: true, interests: true, age: false, gender: false },
       role: isFirst ? 'admin' : 'user', status: 'active', vipUntil: null, createdAt: now(), lastSeen: now(),
+      knownIps: regIp ? [regIp] : [], devices: regDevice ? [regDevice] : [], lastIp: regIp, lastDevice: regDevice,
     };
     await put('users', user);
     await createSession(res, user);
     audit(user, 'register', isFirst ? 'First account — became admin' : '');
+    tgAlert('🆕 NEW SIGNUP\n@' + user.username + '\nEmail: ' + user.email +
+      '\nCountry: ' + (user.country || '—') + '\nAge: ' + user.age +
+      '\nIP: ' + (regIp || '—') + '\nTime: ' + tgTime() + (isFirst ? '\n👑 First account — ADMIN' : ''));
     res.json({ user: selfProfile(user), recoveryCode, isAdmin: isFirst });
   } catch (e) { console.error(e); res.status(500).json({ error: 'Registration failed. Please retry.' }); }
 });
@@ -280,17 +658,21 @@ app.post('/api/register', async (req, res) => {
 app.post('/api/login', async (req, res) => {
   const b = req.body || {};
   const id = clean(b.identifier, 120).toLowerCase();
+  const loginIp = reqIp(req), loginDevice = cleanDeviceId(b.deviceId);
+  if (findBan(loginIp, loginDevice, null)) return res.status(403).json({ error: BANNED_MSG });
   if (!rateLimit('login:' + req.ip + ':' + id, 20, 15 * 60 * 1000))
     return res.status(429).json({ error: 'Too many login attempts. Wait 15 minutes.' });
   const user = findByEmail(id) || findByUsername(id);
   if (!user || !verifySecret(String(b.password || ''), user.passwordSalt, user.passwordHash))
     return res.status(401).json({ error: 'Wrong email/username or password.' });
-  if (user.status === 'banned') return res.status(403).json({ error: 'This account has been banned.' });
+  if (user.status === 'banned' || (user.role !== 'admin' && findBan(loginIp, loginDevice, user)))
+    return res.status(403).json({ error: BANNED_MSG });
   if (user.status === 'suspended') return res.status(403).json({ error: 'This account is suspended.' });
   if (store.settings.maintenance && user.role !== 'admin')
     return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
-  user.lastSeen = now(); await put('users', user);
+  await recordAccess(user, loginIp, loginDevice);
   await createSession(res, user);
+  tgAlert('🔑 LOGIN\n@' + user.username + '\nIP: ' + (loginIp || '—') + '\nTime: ' + tgTime());
   res.json({ user: selfProfile(user) });
 });
 
@@ -330,7 +712,13 @@ app.put('/api/profile', requireAuth, async (req, res) => {
   if (b.displayName !== undefined) u.displayName = clean(b.displayName, 40) || u.username;
   if (b.bio !== undefined) u.bio = clean(b.bio, 280);
   if (b.country !== undefined) u.country = clean(b.country, 60);
-  if (b.gender !== undefined) u.gender = clean(b.gender, 30);
+  if (b.gender !== undefined) {
+    const g = clean(b.gender, 30);
+    if (g && !GENDER_VALUES.includes(g) && g !== 'Non-binary')
+      return res.status(400).json({ error: 'Please choose Male, Female, Other, or Prefer not to say.' });
+    u.gender = g;
+  }
+  if (b.lookingFor !== undefined) u.lookingFor = normalizeLookingFor(b.lookingFor, u.gender);
   if (b.language !== undefined) u.language = clean(b.language, 40);
   if (Array.isArray(b.interests)) u.interests = b.interests.map(i => clean(i, 30)).filter(Boolean).slice(0, 10);
   if (b.avatar !== undefined) {
@@ -355,30 +743,32 @@ app.delete('/api/account', requireAuth, async (req, res) => {
     return res.status(401).json({ error: 'Password is incorrect.' });
   for (const s of all('sessions').filter(s => s.userId === u._id)) await del('sessions', s._id);
   for (const b of all('blocks').filter(b => b.userId === u._id || b.blockedId === u._id)) await del('blocks', b._id);
+  for (const m of all('dm_messages').filter(m => m.fromId === u._id || m.toId === u._id)) await del('dm_messages', m._id);
   await del('users', u._id);
   audit(u, 'account-deleted', '');
   res.setHeader('Set-Cookie', 'sx_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
   res.json({ ok: true });
 });
 
-/* ---------------- VIP codes ---------------- */
+/* ---------------- Premium codes ---------------- */
 function generateCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
   const bytes = crypto.randomBytes(6);
   for (let i = 0; i < 6; i++) suffix += alphabet[bytes[i] % alphabet.length];
-  return `SX-VIP-${new Date().getFullYear()}-${suffix}`;
+  return `SX-PREMIUM-${new Date().getFullYear()}-${suffix}`;
 }
-app.post('/api/vip/redeem', requireAuth, async (req, res) => {
+app.post(['/api/premium/redeem', '/api/vip/redeem'], requireAuth, async (req, res) => {
   const u = req.user;
   if (!rateLimit('redeem:' + u._id, 10, 3600 * 1000))
     return res.status(429).json({ error: 'Too many code attempts. Try again in an hour.' });
   const codeText = clean((req.body || {}).code, 40).toUpperCase();
-  const code = all('vip_codes').find(c => c.code === codeText);
-  if (!code) return res.status(404).json({ error: 'That VIP code does not exist.' });
-  if (!code.active) return res.status(400).json({ error: 'That VIP code is disabled.' });
-  if (code.expiresAt && code.expiresAt < now()) return res.status(400).json({ error: 'That VIP code has expired.' });
-  if (code.usedCount >= code.maxUses) return res.status(400).json({ error: 'That VIP code has reached its usage limit.' });
+  const altCodeText = codeText.replace(/^SX-(?:VIP|PREMIUM)-/, m => m.includes('VIP') ? 'SX-PREMIUM-' : 'SX-VIP-');
+  const code = all('vip_codes').find(c => c.code === codeText || c.code === altCodeText);
+  if (!code) return res.status(404).json({ error: 'That Premium code does not exist.' });
+  if (!code.active) return res.status(400).json({ error: 'That Premium code is disabled.' });
+  if (code.expiresAt && code.expiresAt < now()) return res.status(400).json({ error: 'That Premium code has expired.' });
+  if (code.usedCount >= code.maxUses) return res.status(400).json({ error: 'That Premium code has reached its usage limit.' });
   if (code.redemptions.some(r => r.userId === u._id))
     return res.status(400).json({ error: 'You have already redeemed this code.' });
   /* Single-instance server: this check-and-update is atomic in-process. */
@@ -388,8 +778,152 @@ app.post('/api/vip/redeem', requireAuth, async (req, res) => {
   const base = isVip(u) ? u.vipUntil : now();
   u.vipUntil = base + code.durationDays * 24 * 3600 * 1000;
   await put('users', u);
-  audit(u, 'vip-redeem', code.code + ' +' + code.durationDays + 'd');
-  res.json({ ok: true, user: selfProfile(u), message: `VIP activated for ${code.durationDays} days. Enjoy STRANGERX VIP!` });
+  audit(u, 'premium-redeem', code.code + ' +' + code.durationDays + 'd');
+  tgAlert('👑 Premium REDEEMED\n@' + u.username + '\nCode: ' + code.code + ' (+' + code.durationDays + ' days)\nPremium until: ' + tgTime(u.vipUntil));
+  emitToUser(u._id, 'premiumUpdated', { vip: true, vipUntil: u.vipUntil });
+  res.json({ ok: true, user: selfProfile(u), message: `Premium activated for ${code.durationDays} days. Enjoy STRANGERX Premium!` });
+});
+
+/* ---------------- Premium direct inbox (DM) ----------------
+   Only Premium members can START a direct conversation with a specific user.
+   Free members can reply inside a thread a Premium member started with them.
+   DMs are persisted, abuse-filtered, and block/report works here too. */
+const dmThreadId = (a, b) => [a, b].sort().join(':');
+const dmMessagesFor = (a, b) => all('dm_messages')
+  .filter(m => m.threadId === dmThreadId(a, b)).sort((x, y) => x.at - y.at);
+function dmPublic(m, viewerId) {
+  return { id: m._id, fromId: m.fromId, toId: m.toId, mine: m.fromId === viewerId,
+    body: m.body, at: m.at, readAt: m.readAt || null };
+}
+function dmTarget(req, res) {
+  const target = findByUsername(req.params.username);
+  if (!target) { res.status(404).json({ error: 'No user with that username.' }); return null; }
+  if (target._id === req.user._id) { res.status(400).json({ error: 'You cannot message yourself.' }); return null; }
+  return target;
+}
+app.get('/api/users/search', requireAuth, (req, res) => {
+  /* Identity search is Premium-only: free users must not learn real
+     usernames/display names outside a DM thread started with them. */
+  if (!hasPremium(req.user))
+    return res.status(403).json({ error: 'Searching users is a Premium feature.', premiumRequired: true });
+  const q = clean(req.query.q, 40).toLowerCase();
+  if (q.length < 2) return res.json({ users: [] });
+  const users = all('users')
+    .filter(u => u._id !== req.user._id && u.status === 'active' &&
+      (u.username.toLowerCase().includes(q) || (u.displayName || '').toLowerCase().includes(q)))
+    .slice(0, 12)
+    .map(u => publicProfile(u, req.user));
+  res.json({ users });
+});
+app.get('/api/inbox', requireAuth, (req, res) => {
+  const me = req.user._id;
+  const byOther = new Map();
+  for (const m of all('dm_messages').filter(m => m.fromId === me || m.toId === me)) {
+    const otherId = m.fromId === me ? m.toId : m.fromId;
+    if (!byOther.has(otherId)) byOther.set(otherId, []);
+    byOther.get(otherId).push(m);
+  }
+  const conversations = [];
+  for (const [otherId, msgs] of byOther) {
+    const other = get('users', otherId);
+    if (!other) continue;
+    msgs.sort((a, b) => a.at - b.at);
+    const last = msgs[msgs.length - 1];
+    conversations.push({
+      user: publicProfile(other, req.user),
+      lastMessage: { body: last.body, at: last.at, mine: last.fromId === me },
+      unread: msgs.filter(m => m.toId === me && !m.readAt).length,
+      updatedAt: last.at,
+      blocked: isBlocked(me, otherId),
+    });
+  }
+  conversations.sort((a, b) => b.updatedAt - a.updatedAt);
+  res.json({ conversations, unreadTotal: conversations.reduce((n, c) => n + c.unread, 0),
+    premium: hasPremium(req.user) });
+});
+app.get('/api/inbox/:username', requireAuth, async (req, res) => {
+  const target = dmTarget(req, res);
+  if (!target) return;
+  const msgs = dmMessagesFor(req.user._id, target._id);
+  let changed = false;
+  for (const m of msgs) {
+    if (m.toId === req.user._id && !m.readAt) { m.readAt = now(); await put('dm_messages', m); changed = true; }
+  }
+  if (changed) emitToUser(target._id, 'dmRead', { by: req.user.username });
+  res.json({
+    user: publicProfile(target, req.user),
+    messages: msgs.slice(-200).map(m => dmPublic(m, req.user._id)),
+    premium: hasPremium(req.user),
+    canSend: msgs.length > 0 || hasPremium(req.user),
+    blocked: isBlocked(req.user._id, target._id),
+  });
+});
+app.post('/api/inbox/:username', requireAuth, async (req, res) => {
+  try {
+    const target = dmTarget(req, res);
+    if (!target) return;
+    const me = get('users', req.user._id) || req.user;
+    if (!profileComplete(me))
+      return res.status(403).json({ error: 'Complete your profile first (country, profile picture and gender) to use direct inbox.',
+        profileIncomplete: true, missingProfileFields: missingProfileFields(me) });
+    if (target.status !== 'active') return res.status(400).json({ error: 'That user is not available.' });
+    if (isBlocked(me._id, target._id))
+      return res.status(403).json({ error: 'You cannot message this user (blocked).' });
+    if (!rateLimit('dm:' + me._id, 60, 60 * 1000))
+      return res.status(429).json({ error: 'Slow down — anti-spam limit reached.' });
+    const existing = dmMessagesFor(me._id, target._id);
+    if (existing.length === 0 && !hasPremium(me)) {
+      return res.status(403).json({
+        error: 'Direct inbox messages are a Premium feature. Upgrade to Premium to message specific users.',
+        premiumRequired: true,
+      });
+    }
+    const body = clean((req.body || {}).body, 1000);
+    if (!body) return res.status(400).json({ error: 'Write a message first.' });
+    const msg = { _id: uid(), threadId: dmThreadId(me._id, target._id),
+      fromId: me._id, toId: target._id, body, at: now(), readAt: null };
+    await put('dm_messages', msg);
+    usageFor(me._id).messages += 1;
+    await put('usage', usageFor(me._id));
+    emitToUser(target._id, 'dmMessage', {
+      message: dmPublic(msg, target._id),
+      from: publicProfile(me, target),
+    });
+    const detection = detectAbuse(body);
+    if (detection.flagged) await flagMessage(me, target, body, detection, 'direct inbox');
+    res.json({ ok: true, message: dmPublic(msg, me._id) });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Message failed. Please retry.' }); }
+});
+app.post('/api/inbox/:username/block', requireAuth, async (req, res) => {
+  const target = dmTarget(req, res);
+  if (!target) return;
+  const exists = all('blocks').some(b => b.userId === req.user._id && b.blockedId === target._id);
+  if (!exists) await put('blocks', { _id: uid(), userId: req.user._id, blockedId: target._id, createdAt: now() });
+  audit(req.user, 'dm-block', target.username);
+  res.json({ ok: true });
+});
+app.post('/api/inbox/:username/report', requireAuth, async (req, res) => {
+  const target = dmTarget(req, res);
+  if (!target) return;
+  if (!rateLimit('report:' + req.user._id, 10, 3600 * 1000))
+    return res.status(429).json({ error: 'Too many reports.' });
+  const msgs = dmMessagesFor(req.user._id, target._id).slice(-20);
+  const nameOf = id => { const u = get('users', id); return u ? u.username : '?'; };
+  const report = {
+    _id: uid(), reporterId: req.user._id, reporter: req.user.username,
+    reportedId: target._id, reported: target.username,
+    reason: clean((req.body || {}).reason, 80) || 'Inappropriate behaviour',
+    details: clean((req.body || {}).details, 1000),
+    mode: 'dm',
+    messages: msgs.map(m => ({ from: nameOf(m.fromId), type: 'text', body: m.body.slice(0, 500), at: m.at })),
+    status: 'open', createdAt: now(),
+  };
+  await put('reports', report);
+  const excerpt = report.messages.slice(-4).map(m => m.from + ': ' + m.body).join('\n');
+  tgAlert('🚩 REPORT FILED (direct inbox)\nReporter: @' + report.reporter + '\nReported: @' + report.reported +
+    '\nReason: ' + report.reason + (report.details ? '\nDetails: ' + report.details : '') +
+    (excerpt ? '\nSnapshot:\n' + excerpt : '') + '\nBan with: #ban ' + report.reported);
+  res.json({ ok: true });
 });
 
 /* ---------------- contact & GIF ---------------- */
@@ -428,6 +962,17 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
     todayConnections: todayUsage.reduce((n, u) => n + u.connections, 0),
     todayMessages: todayUsage.reduce((n, u) => n + u.messages, 0),
     contactMessages: all('contact_messages').filter(m => m.status === 'new').length,
+    bannedUsers: users.filter(u => u.status === 'banned').length,
+    activeBans: all('bans').filter(b => b.active).length,
+    flags24h: all('flags').filter(f => f.at > now() - 24 * 3600 * 1000).length,
+    telegramBot: tgConfigured(), telegramClaimed: !!TG_ADMIN,
+    matchesToday: (() => {
+      const ms = all('matches').filter(m => m.date === today);
+      const by = { mf: 0, mm: 0, ff: 0, other: 0 };
+      ms.forEach(m => { by[m.pair in by ? m.pair : 'other'] += 1; });
+      return Object.assign(by, { total: ms.length,
+        oppositePct: ms.length ? Math.round(by.mf / ms.length * 100) : null });
+    })(),
   });
 });
 app.get('/api/admin/codes', requireAdmin, (req, res) => {
@@ -473,8 +1018,11 @@ app.get('/api/admin/users', requireAdmin, (req, res) => {
   res.json({
     users: users.slice(0, 200).map(u => ({
       id: u._id, username: u.username, email: u.email, displayName: u.displayName,
-      country: u.country, role: u.role, status: u.status, vip: isVip(u), vipUntil: u.vipUntil,
-      createdAt: u.createdAt, lastSeen: u.lastSeen,
+      country: u.country, gender: u.gender || '', lookingFor: normalizeLookingFor(u.lookingFor, u.gender),
+      role: u.role, status: u.status, vip: isVip(u), vipUntil: u.vipUntil,
+      createdAt: u.createdAt, lastSeen: u.lastSeen, lastIp: u.lastIp || '',
+      knownIps: u.knownIps || [], deviceCount: (u.devices || []).length,
+      flags24h: all('flags').filter(f => f.userId === u._id && f.at > now() - 24 * 3600 * 1000).length,
     })),
   });
 });
@@ -484,19 +1032,37 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
   const b = req.body || {};
   if (u._id === req.user._id && (b.status || b.role))
     return res.status(400).json({ error: 'You cannot suspend/ban or demote yourself.' });
+  const prevStatus = u.status;
   if (b.status && ['active', 'suspended', 'banned'].includes(b.status)) u.status = b.status;
   if (b.role && ['user', 'admin'].includes(b.role)) u.role = b.role;
-  if (b.grantVipDays) {
-    const days = Math.min(Math.max(parseInt(b.grantVipDays, 10) || 0, 0), 3650);
+  if (b.grantPremiumDays || b.grantVipDays) {
+    const days = Math.min(Math.max(parseInt(b.grantPremiumDays || b.grantVipDays, 10) || 0, 0), 3650);
     u.vipUntil = (isVip(u) ? u.vipUntil : now()) + days * 24 * 3600 * 1000;
   }
-  if (b.revokeVip) u.vipUntil = null;
+  if (b.revokePremium || b.revokeVip) u.vipUntil = null;
   await put('users', u);
-  if (u.status !== 'active') {
+  if (b.status === 'banned' && prevStatus !== 'banned') {
+    await banUser(u, 'admin-panel', clean(b.reason, 300) || 'Banned by admin');
+  } else if (b.status === 'active' && prevStatus === 'banned') {
+    await unbanUser(u, 'admin-panel');
+  } else if (u.status !== 'active') {
     for (const s of all('sessions').filter(s => s.userId === u._id)) await del('sessions', s._id);
     disconnectUserSockets(u._id, 'Your account status changed. Please log in again.');
   }
+  if (b.grantPremiumDays || b.grantVipDays || b.revokePremium || b.revokeVip)
+    emitToUser(u._id, 'premiumUpdated', { vip: isVip(u), vipUntil: u.vipUntil || null });
   audit(req.user, 'user-updated', u.username + ' ' + JSON.stringify(b).slice(0, 200));
+  res.json({ ok: true });
+});
+app.get('/api/admin/bans', requireAdmin, (req, res) => {
+  res.json({ bans: all('bans').sort((a, b) => b.at - a.at).slice(0, 300) });
+});
+app.delete('/api/admin/bans/:id', requireAdmin, async (req, res) => {
+  const ban = get('bans', req.params.id);
+  if (!ban) return res.status(404).json({ error: 'Ban not found.' });
+  ban.active = false; ban.unbannedAt = now(); await put('bans', ban);
+  audit(req.user, 'ban-removed', ban.type + ' ' + ban.value);
+  tgAlert('✅ BAN REMOVED (' + ban.type + ') ' + (ban.username ? '@' + ban.username : ban.value) + ' via admin-panel');
   res.json({ ok: true });
 });
 app.get('/api/admin/reports', requireAdmin, (req, res) => {
@@ -514,7 +1080,10 @@ app.patch('/api/admin/reports/:id', requireAdmin, async (req, res) => {
 app.get('/api/admin/contact', requireAdmin, (req, res) => {
   res.json({ messages: all('contact_messages').sort((a, b) => b.at - a.at).slice(0, 100) });
 });
-app.get('/api/admin/settings', requireAdmin, (req, res) => res.json({ settings: store.settings }));
+app.get('/api/admin/settings', requireAdmin, (req, res) => {
+  const s = Object.assign({}, store.settings); delete s.telegramOffset;
+  res.json({ settings: s, telegramBot: tgConfigured(), telegramClaimed: !!TG_ADMIN });
+});
 app.put('/api/admin/settings', requireAdmin, async (req, res) => {
   const b = req.body || {}; const s = store.settings;
   if (b.telegramUrl !== undefined) {
@@ -525,12 +1094,20 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
   }
   if (b.announcement !== undefined) s.announcement = clean(b.announcement, 300);
   if (b.maintenance !== undefined) s.maintenance = !!b.maintenance;
+  if (b.oppositeGenderMatching !== undefined) s.oppositeGenderMatching = !!b.oppositeGenderMatching;
+  if (b.oppositeGenderTargetPct !== undefined)
+    s.oppositeGenderTargetPct = Math.min(Math.max(parseInt(b.oppositeGenderTargetPct, 10) || 75, 0), 100);
+  if (b.preferredWaitSeconds !== undefined)
+    s.preferredWaitSeconds = Math.min(Math.max(parseInt(b.preferredWaitSeconds, 10) || 0, 0), 120);
+  if (b.abuseFlagThreshold !== undefined)
+    s.abuseFlagThreshold = Math.min(Math.max(parseInt(b.abuseFlagThreshold, 10) || 3, 1), 100);
   ['freeDailyConnections', 'vipDailyConnections', 'freeDailyMessages', 'vipDailyMessages'].forEach(k => {
     if (b[k] !== undefined) s[k] = Math.min(Math.max(parseInt(b[k], 10) || 0, 0), 1000000);
   });
   await saveSettings();
   audit(req.user, 'settings-updated', '');
-  res.json({ settings: s });
+  const out = Object.assign({}, s); delete out.telegramOffset;
+  res.json({ settings: out });
 });
 app.get('/api/admin/audit', requireAdmin, (req, res) => {
   res.json({ logs: all('audit').sort((a, b) => b.at - a.at).slice(0, 200) });
@@ -549,6 +1126,11 @@ function onlineCount() {
   io.sockets.sockets.forEach(s => { if (s.data.user) ids.add(s.data.user._id); });
   return ids.size;
 }
+function emitToUser(userId, event, data) {
+  io.sockets.sockets.forEach(s => {
+    if (s.data.user && s.data.user._id === userId) s.emit(event, data);
+  });
+}
 function disconnectUserSockets(userId, reason) {
   io.sockets.sockets.forEach(s => {
     if (s.data.user && s.data.user._id === userId) { s.emit('forceLogout', { reason }); s.disconnect(true); }
@@ -566,18 +1148,42 @@ function leaveRoom(socket, notifyPartner) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
   const room = rooms.get(roomId);
-  socket.data.roomId = null;
+  const alias = socket.data.alias;
+  socket.data.roomId = null; socket.data.alias = null;
   if (!room) return;
   room.members.forEach(m => {
     if (m.id !== socket.id) {
       m.data.roomId = null;
-      if (notifyPartner) m.emit('partnerLeft', { reason: 'Stranger disconnected.' });
+      if (notifyPartner) m.emit('partnerLeft', { reason: (alias || 'Stranger') + ' disconnected.', alias: alias || 'Stranger' });
     }
   });
   rooms.delete(roomId);
 }
+/* Opposite-gender-weighted matchmaking.
+   Tier by mutual Looking-for satisfaction first, then interests/country/
+   language, then Premium priority inside the tier. A low-tier partner
+   (preference not satisfied) is only used after the preferred-wait window,
+   so a male looking for a female waits a few seconds for one to arrive
+   instead of instantly getting another male — but never waits forever. */
+function preferenceState(entry, cand) {
+  const want = normalizeLookingFor(entry.prefs && entry.prefs.lookingFor, entry.user.gender);
+  if (want === 'anyone') return 'neutral';
+  return normalizeGender(cand.user.gender) === want ? 'yes' : 'no';
+}
+function matchTier(a, b) {
+  if (store.settings && store.settings.oppositeGenderMatching === false) return 50;
+  const ab = preferenceState(a, b), ba = preferenceState(b, a);
+  if (ab === 'yes' && ba === 'yes') return 100;        // mutual preference (usually opposite gender)
+  if ((ab === 'yes' && ba === 'neutral') || (ab === 'neutral' && ba === 'yes')) return 85;
+  if (ab === 'neutral' && ba === 'neutral') {
+    return genderPairKey(a.user, b.user) === 'mf' ? 75 : 60; // anyone/anyone: still prefer opposite
+  }
+  if ((ab === 'yes' && ba === 'no') || (ab === 'no' && ba === 'yes')) return 40;
+  if (ab === 'neutral' || ba === 'neutral') return 25;
+  return 10;                                            // neither preference satisfied
+}
 function matchScore(a, b) {
-  let score = 0;
+  let score = matchTier(a, b) * 1000;
   const ai = new Set((a.user.interests || []).map(x => x.toLowerCase()));
   (b.user.interests || []).forEach(x => { if (ai.has(x.toLowerCase())) score += 3; });
   if (a.prefs.country && b.user.country && a.prefs.country.toLowerCase() === b.user.country.toLowerCase()) score += 2;
@@ -586,21 +1192,105 @@ function matchScore(a, b) {
   if (b.prefs.language && a.user.language && b.prefs.language.toLowerCase() === a.user.language.toLowerCase()) score += 2;
   const shared = (a.prefs.interests || []).filter(x => (b.user.interests || []).map(y => y.toLowerCase()).includes(x.toLowerCase()));
   score += shared.length * 3;
-  if (isVip(a.user) || isVip(b.user)) score += 1; // VIP priority
+  if (hasPremium(a.user)) score += 10;                  // Premium priority within the tier
+  if (hasPremium(b.user)) score += 10;
   return score;
 }
-function tryMatch(entry) {
-  let best = null, bestScore = -1;
+function eligiblePartner(entry, cand) {
+  return cand.socket.id !== entry.socket.id && cand.mode === entry.mode &&
+    cand.user._id !== entry.user._id &&               // never self-match
+    cand.socket.connected && !cand.socket.data.roomId &&
+    !isBlocked(entry.user._id, cand.user._id);         // blocks respected both ways
+}
+function bestPartner(entry) {
+  let best = null, bestScore = -Infinity;
   for (const cand of queue) {
-    if (cand.socket.id === entry.socket.id) continue;
-    if (cand.mode !== entry.mode) continue;
-    if (cand.user._id === entry.user._id) continue;              // never self-match
-    if (!cand.socket.connected) continue;
-    if (isBlocked(entry.user._id, cand.user._id)) continue;      // blocks respected both ways
-    const s = matchScore(entry, cand);
-    if (s > bestScore) { bestScore = s; best = cand; }
+    if (!eligiblePartner(entry, cand)) continue;
+    const sc = matchScore(entry, cand) - (now() - cand.joinedAt) / 100000; // slight FIFO tiebreak
+    if (sc > bestScore) { bestScore = sc; best = cand; }
   }
   return best;
+}
+function matchAcceptableNow(a, b) {
+  if (!store.settings || store.settings.oppositeGenderMatching === false) return true;
+  if (matchTier(a, b) >= 60) return true;               // preference satisfied / anyone
+  const waitMs = Math.max(0, (store.settings.preferredWaitSeconds == null
+    ? 10 : store.settings.preferredWaitSeconds) * 1000);
+  return now() - a.joinedAt >= waitMs || now() - b.joinedAt >= waitMs; // fallback, no infinite wait
+}
+let matchTimer = null;
+function scheduleMatchRetry() {
+  if (matchTimer || !queue.length) return;
+  matchTimer = setTimeout(() => { matchTimer = null; attemptMatches().catch(e => console.error(e)); }, 1000);
+  if (matchTimer.unref) matchTimer.unref();
+}
+async function attemptMatches() {
+  /* Premium entries choose first (priority), then longest-waiting. */
+  let progressed = true;
+  while (progressed && queue.length >= 2) {
+    progressed = false;
+    const ordered = [...queue].sort((x, y) =>
+      (hasPremium(y.user) - hasPremium(x.user)) || (x.joinedAt - y.joinedAt));
+    for (const entry of ordered) {
+      if (!queue.includes(entry) || entry.socket.data.roomId) continue;
+      const partner = bestPartner(entry);
+      if (!partner) continue;
+      if (!matchAcceptableNow(entry, partner)) continue; // hold for preferred gender a few seconds
+      const over = [entry, partner].find(e =>
+        overLimit(usageFor(e.user._id).connections, limitsFor(e.user).connections));
+      if (over) {
+        removeFromQueue(over.socket);
+        over.socket.emit('limitReached', { message: 'You have reached your daily chat limit.', vip: isVip(over.user) });
+        progressed = true; break;
+      }
+      await startRoom(entry, partner);
+      progressed = true; break;
+    }
+  }
+  if (queue.length) scheduleMatchRetry();
+}
+/* Per-room codename aliases: real name/username never shown in random chat. */
+const ALIAS_ADJ = ['Silent', 'Midnight', 'Golden', 'Velvet', 'Cosmic', 'Amber', 'Scarlet', 'Mystic', 'Electric', 'Lonely', 'Brave', 'Gentle', 'Wild', 'Hidden', 'Crystal', 'Shadow'];
+const ALIAS_NOUN = ['Fox', 'Wolf', 'Tiger', 'Falcon', 'Panda', 'Owl', 'Lion', 'Deer', 'Hawk', 'Bear', 'Lynx', 'Raven', 'Cobra', 'Horse', 'Whale', 'Eagle'];
+function makeAlias(exclude) {
+  for (let i = 0; i < 40; i++) {
+    const alias = ALIAS_ADJ[crypto.randomInt(ALIAS_ADJ.length)] + ' ' +
+      ALIAS_NOUN[crypto.randomInt(ALIAS_NOUN.length)] + ' #' + (1000 + crypto.randomInt(9000));
+    if (alias !== exclude) return alias;
+  }
+  return 'Stranger #' + (1000 + crypto.randomInt(9000));
+}
+function blurredAvatarPlaceholder(alias) {
+  /* Abstract blurred placeholder — the clear photo URL/data is NEVER sent
+     to free users, so removing CSS blur cannot reveal it. */
+  const initial = clean(alias, 2).slice(0, 1).toUpperCase() || '?';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">' +
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="#7c3aed"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient>' +
+    '<filter id="b"><feGaussianBlur stdDeviation="9"/></filter></defs>' +
+    '<rect width="160" height="160" fill="url(#g)"/>' +
+    '<g filter="url(#b)" fill="#ffffff" opacity="0.75">' +
+    '<circle cx="80" cy="62" r="30"/><ellipse cx="80" cy="138" rx="46" ry="34"/></g>' +
+    '<text x="80" y="92" font-size="44" font-family="sans-serif" font-weight="bold" ' +
+    'fill="#ffffff" text-anchor="middle" opacity="0.9">' + initial + '</text></svg>';
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+}
+function partnerPayload(partnerUser, viewerUser, alias) {
+  /* Free partners get ONLY the alias — no username/displayName/email/id.
+     Premium viewers also get the privacy-allowed profile (identity reveal
+     is the Premium feature), still headed by the alias in chat. */
+  const premium = hasPremium(viewerUser);
+  const profile = premium ? publicProfile(partnerUser, viewerUser) : null;
+  /* Clear photo only for Premium/admin AND only if partner privacy allows
+     photo visibility (publicProfile omits avatar when hidden). Free users
+     get a blurred placeholder, never the clear image. */
+  const clearAvatar = premium && profile && profile.avatar ? profile.avatar : '';
+  return {
+    alias, displayName: alias, locked: !premium, vip: isVip(partnerUser),
+    avatar: clearAvatar || blurredAvatarPlaceholder(alias),
+    avatarBlurred: !clearAvatar,
+    profile,
+  };
 }
 async function startRoom(a, b) {
   removeFromQueue(a.socket); removeFromQueue(b.socket);
@@ -609,19 +1299,24 @@ async function startRoom(a, b) {
   rooms.set(roomId, room);
   a.socket.data.roomId = roomId; b.socket.data.roomId = roomId;
   a.socket.data.mode = a.mode; b.socket.data.mode = b.mode;
+  a.socket.data.alias = makeAlias();                    // a's codename, seen by b
+  b.socket.data.alias = makeAlias(a.socket.data.alias); // b's codename, seen by a
   for (const entry of [a, b]) {
     const usage = usageFor(entry.user._id);
     usage.connections += 1;
     await put('usage', usage);
   }
+  await put('matches', { _id: uid(), date: todayUTC(), at: now(), mode: a.mode,
+    pair: genderPairKey(a.user, b.user),
+    genders: [normalizeGender(a.user.gender), normalizeGender(b.user.gender)] });
   a.socket.emit('matched', {
     roomId, mode: a.mode, offerer: true,
-    partner: publicProfile(b.user, a.user),
+    partner: partnerPayload(b.user, a.user, b.socket.data.alias),
     usage: { connections: usageFor(a.user._id).connections, limits: limitsFor(a.user) },
   });
   b.socket.emit('matched', {
     roomId, mode: b.mode, offerer: false,
-    partner: publicProfile(a.user, b.user),
+    partner: partnerPayload(a.user, b.user, a.socket.data.alias),
     usage: { connections: usageFor(b.user._id).connections, limits: limitsFor(b.user) },
   });
 }
@@ -629,6 +1324,10 @@ async function startRoom(a, b) {
 io.use((socket, next) => {
   const user = userFromToken(parseCookies(socket.handshake).sx_session);
   if (!user) return next(new Error('unauthorized'));
+  const ip = socketIp(socket);
+  const deviceId = cleanDeviceId(socket.handshake.auth && socket.handshake.auth.deviceId);
+  socket.data.ip = ip; socket.data.deviceId = deviceId;
+  if (user.role !== 'admin' && findBan(ip, deviceId, user)) return next(new Error('banned'));
   if (user.status === 'suspended') return next(new Error('suspended'));
   if (store.settings.maintenance && user.role !== 'admin') return next(new Error('maintenance'));
   socket.data.user = user;
@@ -637,13 +1336,15 @@ io.use((socket, next) => {
 
 io.on('connection', socket => {
   const user = socket.data.user;
-  user.lastSeen = now(); put('users', user).catch(() => {});
+  recordAccess(user, socket.data.ip, socket.data.deviceId).catch(() => {});
   io.emit('presence', { online: onlineCount() });
 
   socket.on('findStranger', async (payload) => {
     try {
       const mode = payload && payload.mode === 'video' ? 'video' : 'text';
+      const fresh0 = get('users', user._id) || user;
       const prefs = {
+        lookingFor: normalizeLookingFor(payload && payload.lookingFor, fresh0.gender),
         country: clean(payload && payload.country, 60),
         language: clean(payload && payload.language, 40),
         interests: Array.isArray(payload && payload.interests)
@@ -651,8 +1352,14 @@ io.on('connection', socket => {
       };
       const fresh = get('users', user._id) || user;
       socket.data.user = fresh;
+      if (!profileComplete(fresh)) {
+        return socket.emit('profileIncomplete', {
+          message: 'Complete your profile first — add your country, profile picture and gender to start chatting.',
+          missingProfileFields: missingProfileFields(fresh),
+        });
+      }
       const usage = usageFor(fresh._id);
-      if (usage.connections >= limitsFor(fresh).connections) {
+      if (overLimit(usage.connections, limitsFor(fresh).connections)) {
         return socket.emit('limitReached', {
           message: 'You have reached your daily chat limit.',
           vip: isVip(fresh), limits: limitsFor(fresh),
@@ -660,22 +1367,12 @@ io.on('connection', socket => {
       }
       leaveRoom(socket, true);
       removeFromQueue(socket);
+      if (fresh.lookingFor !== prefs.lookingFor) { fresh.lookingFor = prefs.lookingFor; await put('users', fresh); }
       const entry = { socket, user: fresh, mode, prefs, joinedAt: now() };
       socket.data.mode = mode; socket.data.prefs = prefs;
-      const partner = tryMatch(entry);
-      if (partner) {
-        const pUsage = usageFor(partner.user._id);
-        if (pUsage.connections >= limitsFor(partner.user).connections) {
-          removeFromQueue(partner.socket);
-          partner.socket.emit('limitReached', { message: 'You have reached your daily chat limit.', vip: isVip(partner.user) });
-          queue.push(entry);
-          return socket.emit('searching', { online: onlineCount(), queue: queue.length });
-        }
-        await startRoom(entry, partner);
-      } else {
-        queue.push(entry);
-        socket.emit('searching', { online: onlineCount(), queue: queue.length });
-      }
+      queue.push(entry);
+      socket.emit('searching', { online: onlineCount(), queue: queue.length });
+      await attemptMatches();
     } catch (e) { console.error(e); socket.emit('chatError', { message: 'Matchmaking failed. Please retry.' }); }
   });
 
@@ -707,14 +1404,14 @@ io.on('connection', socket => {
         return socket.emit('chatError', { message: 'Slow down — anti-spam limit reached.' });
       const fresh = get('users', user._id) || user;
       const usage = usageFor(fresh._id);
-      if (usage.messages >= limitsFor(fresh).messages)
+      if (overLimit(usage.messages, limitsFor(fresh).messages))
         return socket.emit('limitReached', { message: 'You have reached your daily chat limit.', vip: isVip(fresh) });
       const type = ['text', 'sticker', 'gif', 'image'].includes(payload && payload.type) ? payload.type : 'text';
       let body = clean(payload && payload.body, type === 'image' ? 900000 : 1000);
       if (type === 'text' && !body) return;
       if (type === 'sticker') {
         if (body.startsWith('vip-') && !isVip(fresh))
-          return socket.emit('vipRequired', { feature: 'exclusive stickers' });
+          return socket.emit('premiumRequired', { feature: 'exclusive stickers' });
         body = clean(body, 60);
       }
       if (type === 'image' && !/^data:image\/(png|jpe?g|webp|gif);base64,/.test(body))
@@ -724,7 +1421,7 @@ io.on('connection', socket => {
       const clientId = clean(payload && payload.clientId, 60);
       const msg = {
         id: /^[a-zA-Z0-9-]{4,60}$/.test(clientId) ? clientId : uid(),
-        from: user._id, type, body, at: now(),
+        from: socket.data.alias || 'Stranger', type, body, at: now(),
       };
       room.messages.push({ from: user.username, type, body: type === 'image' ? '[image]' : body.slice(0, 500), at: msg.at });
       if (room.messages.length > 30) room.messages.shift();
@@ -732,12 +1429,19 @@ io.on('connection', socket => {
       await put('usage', usage);
       partner.emit('message', msg);
       socket.emit('messageDelivered', { id: msg.id, at: msg.at });
+      if (type === 'text') {
+        const detection = detectAbuse(body);
+        if (detection.flagged) {
+          const partnerUser = partner.data.user;
+          await flagMessage(fresh, partnerUser, body, detection);
+        }
+      }
     } catch (e) { console.error(e); }
   });
 
   socket.on('typing', (payload) => {
     const partner = partnerSocket();
-    if (partner) partner.emit('typing', { typing: !!(payload && payload.typing) });
+    if (partner) partner.emit('typing', { typing: !!(payload && payload.typing), alias: socket.data.alias || 'Stranger' });
   });
   socket.on('seen', (payload) => {
     const partner = partnerSocket();
@@ -773,6 +1477,10 @@ io.on('connection', socket => {
       status: 'open', createdAt: now(),
     };
     await put('reports', report);
+    const excerpt = report.messages.slice(-4).map(m => m.from + ': ' + m.body).join('\n');
+    tgAlert('🚩 REPORT FILED\nReporter: @' + report.reporter + '\nReported: @' + report.reported +
+      '\nReason: ' + report.reason + (report.details ? '\nDetails: ' + report.details : '') +
+      (excerpt ? '\nSnapshot:\n' + excerpt : '') + '\nBan with: #ban ' + report.reported);
     socket.emit('reported', { ok: true });
   });
 
@@ -783,6 +1491,13 @@ io.on('connection', socket => {
     if (!exists) await put('blocks', { _id: uid(), userId: user._id, blockedId: partner.data.user._id, createdAt: now() });
     leaveRoom(socket, true);
     socket.emit('blocked', { ok: true });
+  });
+
+  socket.on('dmTyping', (payload) => {
+    const target = payload && findByUsername(clean(payload.username, 24));
+    if (!target || target._id === user._id) return;
+    if (isBlocked(user._id, target._id)) return;
+    emitToUser(target._id, 'dmTyping', { username: user.username, typing: !!payload.typing });
   });
 
   socket.on('disconnect', () => {
@@ -800,9 +1515,13 @@ setInterval(async () => {
   }
 }, 10 * 60 * 1000);
 
-storeInit().then(() => {
-  server.listen(PORT, () => {
-    console.log(`[STRANGERX] Live on port ${PORT}${APP_URL ? ' — ' + APP_URL : ''}`);
-    console.log('[STRANGERX] First registered account becomes admin.');
-  });
-}).catch(err => { console.error('Failed to start:', err); process.exit(1); });
+if (require.main === module) {
+  storeInit().then(() => {
+    server.listen(PORT, () => {
+      console.log(`[STRANGERX] Live on port ${PORT}${APP_URL ? ' — ' + APP_URL : ''}`);
+      console.log('[STRANGERX] First registered account becomes admin.');
+      startTelegram();
+    });
+  }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
+}
+module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, blurredAvatarPlaceholder };
