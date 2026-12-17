@@ -17,7 +17,7 @@ const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
 /* ---------------- storage layer ----------------
    Collections are stored as JSONB rows in Postgres (one table per collection,
    auto-created on boot) or in a local JSON file. In-memory cache, write-through. */
-const COLLECTIONS = ['users', 'sessions', 'vip_codes', 'reports', 'blocks', 'usage', 'audit', 'contact_messages', 'bans', 'flags', 'dm_messages', 'matches'];
+const COLLECTIONS = ['users', 'sessions', 'vip_codes', 'reports', 'blocks', 'usage', 'audit', 'contact_messages', 'bans', 'flags', 'dm_messages', 'matches', 'friends'];
 const store = { data: {}, settings: null, pool: null, file: null };
 COLLECTIONS.forEach(c => { store.data[c] = new Map(); });
 
@@ -53,6 +53,7 @@ async function storeInit() {
   }
   if (!store.settings) { store.settings = defaultSettings(); await saveSettings(); }
   store.settings = Object.assign(defaultSettings(), store.settings);
+  if (!store.settings.telegramUrl) { store.settings.telegramUrl = 'https://t.me/demosbro'; await saveSettings(); }
   if (!store.settings.unlimitedChatV1) {
     /* Chat is unlimited for free and Premium users: clear old daily caps once. */
     store.settings.freeDailyConnections = 0; store.settings.vipDailyConnections = 0;
@@ -63,7 +64,7 @@ async function storeInit() {
 }
 function defaultSettings() {
   return {
-    telegramUrl: '', announcement: '', maintenance: false,
+    telegramUrl: 'https://t.me/demosbro', announcement: '', maintenance: false,
     freeDailyConnections: 0, vipDailyConnections: 0,
     freeDailyMessages: 0, vipDailyMessages: 0, /* 0 = unlimited chat for everyone */
     abuseFlagThreshold: 3, telegramOffset: 0,
@@ -139,14 +140,9 @@ function normalizeLookingFor(v, ownGender) {
   return own === 'male' ? 'female' : own === 'female' ? 'male' : 'anyone';
 }
 function missingProfileFields(user) {
-  const missing = [];
-  if (!user) return ['country', 'profile picture', 'gender'];
-  if (!clean(user.country, 60)) missing.push('country');
-  if (!user.avatar) missing.push('profile picture');
-  if (!GENDER_VALUES.includes(user.gender)) missing.push('gender');
-  if (!clean(user.displayName, 40)) missing.push('display name');
-  if (!user.age || user.age < 18) missing.push('age (18+)');
-  return missing;
+  /* Guest mode: nothing is mandatory — no profile picture, country or
+     account blocks chatting. Optional guest settings live in Settings. */
+  return [];
 }
 const profileComplete = user => missingProfileFields(user).length === 0;
 const genderPairKey = (a, b) => {
@@ -157,7 +153,7 @@ const genderPairKey = (a, b) => {
   return 'other';
 };
 function audit(actor, action, details) {
-  put('audit', { _id: uid(), actor: actor ? actor.username : 'system', action, details: clean(details, 500), at: now() }).catch(() => {});
+  put('audit', { _id: uid(), actor: actor ? (actor.guestCode || actor.username) : 'system', action, details: clean(details, 500), at: now() }).catch(() => {});
 }
 
 /* ---------------- security: IP/device bans, abuse filter, Telegram bot ---------------- */
@@ -176,6 +172,7 @@ function cleanDeviceId(v) {
   return /^[a-f0-9]{16,64}$/.test(d) ? d : '';
 }
 const BANNED_MSG = 'You are banned from STRANGERX. This device/IP can no longer access the site.';
+const displayId = u => (u && (u.guestCode || u.username)) || 'guest';
 function findBan(ip, deviceId, user) {
   return all('bans').find(b => b.active && (
     (b.type === 'ip' && ip && b.value === ip) ||
@@ -328,55 +325,64 @@ function parseTelegramCommand(text) {
   const t = clean(text, 300);
   const emailMatch = t.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
   const email = emailMatch ? emailMatch[0].toLowerCase() : null;
+  const codeMatch = t.match(/\bSX-[A-Z0-9]{6}\b/i);
+  const guestCode = codeMatch ? codeMatch[0].toUpperCase() : null;
+  const ident = guestCode || email;
   /* Premium grant/revoke by email: "someone@mail.com #VIP", "#Premium 90 someone@mail.com",
      "someone@mail.com #notVIP", "#notPremium", "#removePremium", /premium, /unpremium.
      Revoke hashtags are checked first because #notVIP also contains "VIP". */
-  if (email && /#\s*(notvip|notpremium|removevip|removepremium)\b/i.test(t))
-    return { cmd: 'revokePremium', email };
+  if (ident && /#\s*(notvip|notpremium|removevip|removepremium)\b/i.test(t))
+    return { cmd: 'revokePremium', email: ident };
   let m = t.match(/^\/(unpremium|notpremium)\s+(\S+)\s*$/i);
-  if (m && email) return { cmd: 'revokePremium', email };
-  if (email) {
+  if (m && ident) return { cmd: 'revokePremium', email: ident };
+  if (ident) {
     m = t.match(/#\s*(?:vip|premium)\b\s*(\d{1,4})?/i);
-    if (m) return { cmd: 'grantPremium', email, days: m[1] ? parseInt(m[1], 10) : 30 };
+    if (m) return { cmd: 'grantPremium', email: ident, days: m[1] ? parseInt(m[1], 10) : 30 };
     m = t.match(/^\/premium\s+\S+(?:\s+(\d{1,4}))?\s*$/i);
-    if (m) return { cmd: 'grantPremium', email, days: m[1] ? parseInt(m[1], 10) : 30 };
+    if (m) return { cmd: 'grantPremium', email: ident, days: m[1] ? parseInt(m[1], 10) : 30 };
   }
-  m = t.match(/^#ban\s+@?([a-zA-Z0-9_]{3,24})\s*(.*)$/i);
+  m = t.match(/^#ban\s+@?([a-zA-Z0-9_-]{3,24})\s*(.*)$/i);
   if (m) return { cmd: 'ban', arg: m[1], rest: clean(m[2], 200) };
-  m = t.match(/^\/(ban|unban|user)\s+@?([a-zA-Z0-9_]{3,24})\s*(.*)$/i);
+  m = t.match(/^\/(ban|unban|user)\s+@?([a-zA-Z0-9_-]{3,24})\s*(.*)$/i);
   if (m) return { cmd: m[1].toLowerCase(), arg: m[2], rest: clean(m[3], 200) };
   m = t.match(/^\/(start|help|users|online|stats|reports)\b/i);
   if (m) return { cmd: m[1].toLowerCase() };
   return null;
 }
+function findByIdentifier(ident) {
+  const v = clean(ident, 120);
+  return all('users').find(u => u.email === v.toLowerCase() ||
+    (u.guestCode && u.guestCode.toUpperCase() === v.toUpperCase()) ||
+    u.username.toLowerCase() === v.toLowerCase()) || null;
+}
 async function grantPremiumByEmail(email, days, source) {
-  const target = all('users').find(u => u.email === email) || null;
+  const target = findByIdentifier(email);
   if (!target) return null;
   const d = Math.min(Math.max(parseInt(days, 10) || 30, 1), 3650);
   target.vipUntil = (isVip(target) ? target.vipUntil : now()) + d * 24 * 3600 * 1000;
   await put('users', target);
-  audit(null, 'premium-granted', target.username + ' <' + email + '> +' + d + 'd via ' + source);
+  audit(null, 'premium-granted', displayId(target) + ' +' + d + 'd via ' + source);
   emitToUser(target._id, 'premiumUpdated', { vip: true, vipUntil: target.vipUntil });
   return { user: target, days: d };
 }
 async function revokePremiumByEmail(email, source) {
-  const target = all('users').find(u => u.email === email) || null;
+  const target = findByIdentifier(email);
   if (!target) return null;
   target.vipUntil = null;
   await put('users', target);
-  audit(null, 'premium-revoked', target.username + ' <' + email + '> via ' + source);
+  audit(null, 'premium-revoked', displayId(target) + ' via ' + source);
   emitToUser(target._id, 'premiumUpdated', { vip: false, vipUntil: null });
   return target;
 }
-const TG_HELP = '🛡️ STRANGERX Admin Bot\n' +
-  '👑 Premium by email:\n' +
-  '<email> #VIP — grant Premium 30 days (e.g. a@mail.com #VIP)\n' +
-  '<email> #Premium 90 — grant Premium for 90 days\n' +
-  '<email> #notVIP — remove Premium (also #notPremium / #removePremium)\n' +
-  '/premium <email> [days] · /unpremium <email>\n' +
-  '#ban <username> — ban account + IPs + devices\n' +
-  '/ban <username> [reason]\n/unban <username>\n/user <username> — user info\n' +
-  '/users — recent signups\n/online — online now\n/stats — platform stats\n' +
+const TG_HELP = '🛡️ STRANGERX Admin Bot (guest mode — no signup)\n' +
+  '👑 Premium by guest code (user sees it on their Premium page):\n' +
+  'SX-XXXXXX #VIP — grant Premium 30 days\n' +
+  'SX-XXXXXX #Premium 90 — grant Premium for 90 days\n' +
+  'SX-XXXXXX #notVIP — remove Premium (also #notPremium / #removePremium)\n' +
+  '/premium SX-XXXXXX [days] · /unpremium SX-XXXXXX\n' +
+  '#ban SX-XXXXXX — ban guest + IPs + devices\n' +
+  '/ban <guest code> [reason]\n/unban <guest code>\n/user <guest code> — guest info\n' +
+  '/users — recent guests\n/online — online now\n/stats — platform stats\n' +
   '/reports — open reports\n/help — this menu';
 async function handleTelegramCommand(text, chatId) {
   if (!TG_ADMIN) {
@@ -389,21 +395,21 @@ async function handleTelegramCommand(text, chatId) {
   if (parsed.cmd === 'start' || parsed.cmd === 'help') return TG_HELP;
   if (parsed.cmd === 'grantPremium') {
     const r = await grantPremiumByEmail(parsed.email, parsed.days, 'telegram');
-    if (!r) return '❌ No account found with email ' + parsed.email + '. Ask them to sign up on STRANGERX first, then send the hashtag again.';
-    return '👑 Premium GRANTED\n@' + r.user.username + '\nEmail: ' + r.user.email +
+    if (!r) return '❌ No guest found with code ' + parsed.email + '. Ask them to open STRANGERX → Premium and send you their guest code (SX-XXXXXX), then send the hashtag again.';
+    return '👑 Premium GRANTED\nGuest: ' + displayId(r.user) +
       '\nAdded: ' + r.days + ' days\nPremium until: ' + tgTime(r.user.vipUntil) +
-      '\nRemove anytime with: ' + r.user.email + ' #notVIP';
+      '\nRemove anytime with: ' + displayId(r.user) + ' #notVIP';
   }
   if (parsed.cmd === 'revokePremium') {
     const target = await revokePremiumByEmail(parsed.email, 'telegram');
-    if (!target) return '❌ No account found with email ' + parsed.email + '.';
-    return '👑 Premium REMOVED\n@' + target.username + '\nEmail: ' + target.email +
+    if (!target) return '❌ No guest found with code ' + parsed.email + '.';
+    return '👑 Premium REMOVED\nGuest: ' + displayId(target) +
       '\nThey are a free member again (chat stays unlimited).';
   }
   if (parsed.cmd === 'online') return '🟢 Online now: ' + onlineCount() + '\nActive chats: ' + rooms.size;
   if (parsed.cmd === 'stats') {
     const users = all('users');
-    return '📊 STRANGERX stats\nRegistered: ' + users.length + '\nOnline: ' + onlineCount() +
+    return '📊 STRANGERX stats\nGuests: ' + users.filter(u => u.guest).length + '\nOnline: ' + onlineCount() +
       '\nActive chats: ' + rooms.size + '\nPremium: ' + users.filter(isVip).length +
       '\nBanned accounts: ' + users.filter(u => u.status === 'banned').length +
       '\nActive bans (IP/device/account): ' + all('bans').filter(b => b.active).length +
@@ -412,9 +418,9 @@ async function handleTelegramCommand(text, chatId) {
   }
   if (parsed.cmd === 'users') {
     const recent = [...all('users')].sort((a, b) => b.createdAt - a.createdAt).slice(0, 15);
-    if (!recent.length) return 'No users yet.';
-    return '👥 Recent signups\n' + recent.map(u =>
-      '@' + u.username + ' · ' + (u.country || '—') + ' · ' + u.status + (isVip(u) ? ' · Premium' : '') +
+    if (!recent.length) return 'No guests yet.';
+    return '👥 Recent guests\n' + recent.map(u =>
+      displayId(u) + ' · ' + (u.country || '—') + ' · ' + u.status + (isVip(u) ? ' · Premium' : '') +
       ' · ' + tgTime(u.createdAt)).join('\n');
   }
   if (parsed.cmd === 'reports') {
@@ -425,12 +431,12 @@ async function handleTelegramCommand(text, chatId) {
       '@' + r.reporter + ' → @' + r.reported + ': ' + r.reason + ' (' + tgTime(r.createdAt) + ')' +
       '\n  Ban: #ban ' + r.reported).join('\n');
   }
-  const target = findByUsername(parsed.arg);
-  if (!target) return '❌ No user named @' + parsed.arg + '.';
+  const target = findByIdentifier(parsed.arg);
+  if (!target) return '❌ No guest with code ' + parsed.arg + '.';
   if (parsed.cmd === 'user') {
     const flags24 = all('flags').filter(f => f.userId === target._id && f.at > now() - 24 * 3600 * 1000).length;
-    return '👤 @' + target.username + '\nEmail: ' + target.email + '\nCountry: ' + (target.country || '—') +
-      '\nAge: ' + target.age + '\nRole: ' + target.role + ' · Status: ' + target.status +
+    return '👤 ' + displayId(target) + '\nCountry: ' + (target.country || '—') +
+      '\nGender: ' + (target.gender || '—') + '\nRole: ' + target.role + ' · Status: ' + target.status +
       '\nPremium: ' + (isVip(target) ? 'until ' + tgTime(target.vipUntil) : 'no') +
       '\nJoined: ' + tgTime(target.createdAt) + '\nLast IP: ' + (target.lastIp || '—') +
       '\nKnown IPs: ' + (target.knownIps || []).length + ' · Devices: ' + (target.devices || []).length +
@@ -522,7 +528,8 @@ function selfProfile(user) {
   const u = publicProfile(user, user);
   const usage = usageFor(user._id);
   return Object.assign(u, {
-    email: user.email, age: user.age, gender: user.gender || '',
+    email: user.email || '', guest: !!user.guest, guestCode: user.guestCode || user.username,
+    age: user.age, gender: user.gender || '',
     lookingFor: normalizeLookingFor(user.lookingFor, user.gender), privacy: user.privacy || {},
     profileComplete: profileComplete(user), missingProfileFields: missingProfileFields(user),
     vipUntil: user.vipUntil || null, status: user.status,
@@ -571,9 +578,9 @@ function userFromToken(token) {
 function authUser(req) { return userFromToken(parseCookies(req).sx_session); }
 function requireAuth(req, res, next) {
   const u = authUser(req);
-  if (!u) return res.status(401).json({ error: 'Please log in first.' });
+  if (!u) return res.status(401).json({ error: 'Start chatting as a guest first.' });
   if (u.role !== 'admin' && findBan(reqIp(req), '', u)) return res.status(403).json({ error: BANNED_MSG });
-  if (u.status === 'suspended') return res.status(403).json({ error: 'Your account is suspended. Contact the administrator.' });
+  if (u.status === 'suspended') return res.status(403).json({ error: 'You are suspended. Contact the administrator.' });
   if (store.settings.maintenance && u.role !== 'admin')
     return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
   req.user = u; next();
@@ -589,7 +596,7 @@ const findByUsername = name => all('users').find(u => u.username.toLowerCase() =
 
 app.get('/api/health', (req, res) => res.json({ ok: true, app: 'STRANGERX', time: new Date().toISOString() }));
 app.get('/api/config', (req, res) => res.json({
-  telegramUrl: store.settings.telegramUrl, announcement: store.settings.announcement,
+  telegramUrl: store.settings.telegramUrl || 'https://t.me/demosbro', guestMode: true, announcement: store.settings.announcement,
   maintenance: store.settings.maintenance,
   freeDailyConnections: store.settings.freeDailyConnections,
   vipDailyConnections: store.settings.vipDailyConnections,
@@ -600,7 +607,8 @@ app.get('/api/config', (req, res) => res.json({
   preferredWaitSeconds: store.settings.preferredWaitSeconds,
 }));
 app.get('/api/stats', (req, res) => res.json({
-  online: onlineCount(), registered: all('users').length, activeChats: rooms.size,
+  online: onlineCount(), guests: all('users').filter(u => u.guest).length,
+  registered: all('users').length, activeChats: rooms.size,
 }));
 app.get('/api/ice', (req, res) => {
   const iceServers = [{ urls: (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map(s => s.trim()).filter(Boolean) }];
@@ -610,49 +618,117 @@ app.get('/api/ice', (req, res) => {
   res.json({ iceServers, turnConfigured: !!process.env.TURN_URL });
 });
 
-app.post('/api/register', async (req, res) => {
+/* Guest mode (apadoto): public signup/login is REMOVED. Visitors chat as
+   anonymous guests; identity persists on the device via a random guest
+   token in localStorage + the session cookie, so Premium, bans and abuse
+   flags survive reloads on the same browser. Clearing browser data = a
+   new guest. The only password login left is the discreet admin login. */
+function makeGuestCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let tries = 0; tries < 50; tries++) {
+    let suffix = '';
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i++) suffix += alphabet[bytes[i] % alphabet.length];
+    const code = 'SX-' + suffix;
+    if (!all('users').some(u => u.username === code || u.guestCode === code)) return code;
+  }
+  return 'SX-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+app.post('/api/register', (req, res) => {
+  res.status(410).json({ error: 'Signup is disabled. STRANGERX is guest-only for now — no signup, just talk.' });
+});
+app.post('/api/guest/start', async (req, res) => {
   try {
-    if (!rateLimit('reg:' + req.ip, 10, 3600 * 1000)) return res.status(429).json({ error: 'Too many registrations. Try again later.' });
+    if (!rateLimit('guest:' + req.ip, 120, 3600 * 1000))
+      return res.status(429).json({ error: 'Too many attempts. Try again later.' });
     const b = req.body || {};
-    const regIp = reqIp(req), regDevice = cleanDeviceId(b.deviceId);
-    if (findBan(regIp, regDevice, null)) return res.status(403).json({ error: BANNED_MSG });
-    const email = clean(b.email, 120).toLowerCase();
-    const username = clean(b.username, 24);
-    const password = String(b.password || '');
-    const age = parseInt(b.age, 10);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
-    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) return res.status(400).json({ error: 'Username must be 3–24 letters, numbers or underscores.' });
-    if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-    if (!age || age < 18) return res.status(400).json({ error: 'STRANGERX is 18+ only.' });
-    const gender = clean(b.gender, 30);
-    if (!GENDER_VALUES.includes(gender))
-      return res.status(400).json({ error: 'Please choose your gender (Male, Female, Other, or Prefer not to say).' });
     if (b.confirm18 !== true) return res.status(400).json({ error: 'Please confirm you are 18 or older.' });
-    if (findByEmail(email)) return res.status(409).json({ error: 'That email is already registered. Log in instead.' });
-    if (findByUsername(username)) return res.status(409).json({ error: 'That username is taken.' });
-    const pw = hashSecret(password);
-    const recoveryCode = 'SX-' + crypto.randomBytes(4).toString('hex').toUpperCase();
-    const rec = hashSecret(recoveryCode);
-    const isFirst = all('users').length === 0;
-    const user = {
-      _id: uid(), email, username, displayName: clean(b.displayName, 40) || username,
-      passwordSalt: pw.salt, passwordHash: pw.hash, recoverySalt: rec.salt, recoveryHash: rec.hash,
-      age, country: clean(b.country, 60), gender, lookingFor: normalizeLookingFor(b.lookingFor, gender),
-      language: clean(b.language, 40),
-      bio: clean(b.bio, 280),
-      interests: Array.isArray(b.interests) ? b.interests.map(i => clean(i, 30)).filter(Boolean).slice(0, 10) : [],
-      avatar: '', privacy: { photo: true, bio: true, country: true, interests: true, age: false, gender: false },
-      role: isFirst ? 'admin' : 'user', status: 'active', vipUntil: null, createdAt: now(), lastSeen: now(),
-      knownIps: regIp ? [regIp] : [], devices: regDevice ? [regDevice] : [], lastIp: regIp, lastDevice: regDevice,
+    const ip = reqIp(req), device = cleanDeviceId(b.deviceId);
+    if (findBan(ip, device, null)) return res.status(403).json({ error: BANNED_MSG });
+    if (store.settings.maintenance)
+      return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
+    const gender = GENDER_VALUES.includes(clean(b.gender, 30)) ? clean(b.gender, 30) : 'Prefer not to say';
+    const lookingFor = normalizeLookingFor(b.lookingFor, gender);
+    const country = clean(b.country, 60) || 'Bangladesh';
+    let token = clean(b.guestToken, 80);
+    if (!/^[a-f0-9]{32,80}$/i.test(token)) token = crypto.randomBytes(24).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    let user = all('users').find(u => u.guest && u.guestTokenHash === tokenHash) || null;
+    if (user) {
+      if (user.status === 'banned' || findBan(ip, device, user))
+        return res.status(403).json({ error: BANNED_MSG });
+      if (user.status === 'suspended')
+        return res.status(403).json({ error: 'You are suspended. Contact the administrator.' });
+      user.gender = gender; user.lookingFor = lookingFor; user.country = country;
+      await recordAccess(user, ip, device);
+      await put('users', user);
+      await createSession(res, user);
+      return res.json({ user: selfProfile(user), guestToken: token, guestCode: user.guestCode, resumed: true });
+    }
+    const code = makeGuestCode();
+    user = {
+      _id: uid(), guest: true, guestCode: code, guestTokenHash: tokenHash,
+      email: '', username: code, displayName: 'Guest',
+      passwordSalt: '', passwordHash: '', recoverySalt: '', recoveryHash: '',
+      age: null, country, gender, lookingFor, language: clean(b.language, 40) || 'Bangla',
+      bio: '', interests: [], avatar: '',
+      privacy: { photo: true, bio: true, country: true, interests: true, age: false, gender: false },
+      role: 'user', status: 'active', vipUntil: null, createdAt: now(), lastSeen: now(),
+      knownIps: ip ? [ip] : [], devices: device ? [device] : [], lastIp: ip, lastDevice: device,
     };
     await put('users', user);
     await createSession(res, user);
-    audit(user, 'register', isFirst ? 'First account — became admin' : '');
-    tgAlert('🆕 NEW SIGNUP\n@' + user.username + '\nEmail: ' + user.email +
-      '\nCountry: ' + (user.country || '—') + '\nAge: ' + user.age +
-      '\nIP: ' + (regIp || '—') + '\nTime: ' + tgTime() + (isFirst ? '\n👑 First account — ADMIN' : ''));
-    res.json({ user: selfProfile(user), recoveryCode, isAdmin: isFirst });
-  } catch (e) { console.error(e); res.status(500).json({ error: 'Registration failed. Please retry.' }); }
+    audit(user, 'guest-start', code);
+    tgAlert('👋 NEW GUEST ' + code + '\nGender: ' + gender + ' · Looking for: ' + lookingFor +
+      '\nCountry: ' + country + '\nIP: ' + (ip || '—') + '\nTime: ' + tgTime() +
+      '\nBan with: #ban ' + code);
+    res.json({ user: selfProfile(user), guestToken: token, guestCode: code, resumed: false });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Could not start guest chat. Please retry.' }); }
+});
+/* Admin claim: only when NO admin exists yet and ADMIN_SETUP_CODE env is set
+   on the host. Tamim sets a secret code in Render → Environment, opens
+   #/admin-login, claims admin once, then can remove the env var. Existing
+   admin accounts keep working via the discreet admin login. */
+app.post('/api/admin/claim', async (req, res) => {
+  try {
+    if (!rateLimit('claim:' + req.ip, 10, 3600 * 1000))
+      return res.status(429).json({ error: 'Too many attempts.' });
+    if (all('users').some(u => u.role === 'admin'))
+      return res.status(403).json({ error: 'Admin already claimed. Use the admin login.' });
+    const setup = process.env.ADMIN_SETUP_CODE || '';
+    if (!setup)
+      return res.status(503).json({ error: 'Admin setup is not configured. Set ADMIN_SETUP_CODE in Render Environment first.' });
+    const b = req.body || {};
+    const given = crypto.createHash('sha256').update(String(b.setupCode || '')).digest();
+    const expected = crypto.createHash('sha256').update(setup).digest();
+    if (!crypto.timingSafeEqual(given, expected))
+      return res.status(401).json({ error: 'Wrong setup code.' });
+    const username = clean(b.username, 24);
+    const email = clean(b.email, 120).toLowerCase();
+    const password = String(b.password || '');
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) return res.status(400).json({ error: 'Username must be 3–24 letters, numbers or underscores.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+    if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    if (findByUsername(username) || findByEmail(email)) return res.status(409).json({ error: 'That username/email is taken.' });
+    const pw = hashSecret(password);
+    const recoveryCode = 'SX-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+    const rec = hashSecret(recoveryCode);
+    const user = {
+      _id: uid(), guest: false, guestCode: '', email, username,
+      displayName: clean(b.displayName, 40) || username,
+      passwordSalt: pw.salt, passwordHash: pw.hash, recoverySalt: rec.salt, recoveryHash: rec.hash,
+      age: null, country: 'Bangladesh', gender: 'Prefer not to say', lookingFor: 'anyone',
+      language: 'Bangla', bio: '', interests: [], avatar: '',
+      privacy: { photo: true, bio: true, country: true, interests: true, age: false, gender: false },
+      role: 'admin', status: 'active', vipUntil: null, createdAt: now(), lastSeen: now(),
+      knownIps: [], devices: [], lastIp: reqIp(req), lastDevice: cleanDeviceId(b.deviceId),
+    };
+    await put('users', user);
+    await createSession(res, user);
+    audit(user, 'admin-claimed', username);
+    tgAlert('👑 ADMIN CLAIMED @' + username + '\nTime: ' + tgTime());
+    res.json({ user: selfProfile(user), recoveryCode, isAdmin: true });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Admin claim failed. Please retry.' }); }
 });
 
 app.post('/api/login', async (req, res) => {
@@ -663,7 +739,9 @@ app.post('/api/login', async (req, res) => {
   if (!rateLimit('login:' + req.ip + ':' + id, 20, 15 * 60 * 1000))
     return res.status(429).json({ error: 'Too many login attempts. Wait 15 minutes.' });
   const user = findByEmail(id) || findByUsername(id);
-  if (!user || !verifySecret(String(b.password || ''), user.passwordSalt, user.passwordHash))
+  if (!user || user.role !== 'admin')
+    return res.status(403).json({ error: 'Public login is disabled — STRANGERX is guest-only. This login is for the admin only.' });
+  if (!verifySecret(String(b.password || ''), user.passwordSalt, user.passwordHash))
     return res.status(401).json({ error: 'Wrong email/username or password.' });
   if (user.status === 'banned' || (user.role !== 'admin' && findBan(loginIp, loginDevice, user)))
     return res.status(403).json({ error: BANNED_MSG });
@@ -672,7 +750,7 @@ app.post('/api/login', async (req, res) => {
     return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
   await recordAccess(user, loginIp, loginDevice);
   await createSession(res, user);
-  tgAlert('🔑 LOGIN\n@' + user.username + '\nIP: ' + (loginIp || '—') + '\nTime: ' + tgTime());
+  tgAlert('🔑 ADMIN LOGIN\n@' + user.username + '\nIP: ' + (loginIp || '—') + '\nTime: ' + tgTime());
   res.json({ user: selfProfile(user) });
 });
 
@@ -690,6 +768,7 @@ app.post('/api/forgot', async (req, res) => {
   const email = clean(b.email, 120).toLowerCase();
   if (!rateLimit('forgot:' + req.ip, 10, 3600 * 1000)) return res.status(429).json({ error: 'Too many attempts.' });
   const user = findByEmail(email);
+  if (user && user.role !== 'admin') return res.status(403).json({ error: 'Password reset is for the admin only — guests need no password.' });
   const newPassword = String(b.newPassword || '');
   if (newPassword.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters.' });
   if (!user || !verifySecret(clean(b.recoveryCode, 40).toUpperCase(), user.recoverySalt, user.recoveryHash))
@@ -739,11 +818,12 @@ app.put('/api/profile', requireAuth, async (req, res) => {
 
 app.delete('/api/account', requireAuth, async (req, res) => {
   const u = req.user;
-  if (!verifySecret(String((req.body || {}).password || ''), u.passwordSalt, u.passwordHash))
+  if (!u.guest && !verifySecret(String((req.body || {}).password || ''), u.passwordSalt, u.passwordHash))
     return res.status(401).json({ error: 'Password is incorrect.' });
   for (const s of all('sessions').filter(s => s.userId === u._id)) await del('sessions', s._id);
   for (const b of all('blocks').filter(b => b.userId === u._id || b.blockedId === u._id)) await del('blocks', b._id);
   for (const m of all('dm_messages').filter(m => m.fromId === u._id || m.toId === u._id)) await del('dm_messages', m._id);
+  for (const f of all('friends').filter(f => f.aId === u._id || f.bId === u._id)) await del('friends', f._id);
   await del('users', u._id);
   audit(u, 'account-deleted', '');
   res.setHeader('Set-Cookie', 'sx_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
@@ -796,24 +876,17 @@ function dmPublic(m, viewerId) {
     body: m.body, at: m.at, readAt: m.readAt || null };
 }
 function dmTarget(req, res) {
-  const target = findByUsername(req.params.username);
+  const target = findByIdentifier(req.params.username);
   if (!target) { res.status(404).json({ error: 'No user with that username.' }); return null; }
   if (target._id === req.user._id) { res.status(400).json({ error: 'You cannot message yourself.' }); return null; }
   return target;
 }
+const areFriends = (aId, bId) => all('friends').some(f =>
+  (f.aId === aId && f.bId === bId) || (f.aId === bId && f.bId === aId));
 app.get('/api/users/search', requireAuth, (req, res) => {
-  /* Identity search is Premium-only: free users must not learn real
-     usernames/display names outside a DM thread started with them. */
-  if (!hasPremium(req.user))
-    return res.status(403).json({ error: 'Searching users is a Premium feature.', premiumRequired: true });
-  const q = clean(req.query.q, 40).toLowerCase();
-  if (q.length < 2) return res.json({ users: [] });
-  const users = all('users')
-    .filter(u => u._id !== req.user._id && u.status === 'active' &&
-      (u.username.toLowerCase().includes(q) || (u.displayName || '').toLowerCase().includes(q)))
-    .slice(0, 12)
-    .map(u => publicProfile(u, req.user));
-  res.json({ users });
+  /* Guest mode: no identity search. Friends are added by mutual consent
+     during a random chat only. */
+  return res.status(403).json({ error: 'Add friends during a random chat — both sides must agree.' });
 });
 app.get('/api/inbox', requireAuth, (req, res) => {
   const me = req.user._id;
@@ -837,6 +910,15 @@ app.get('/api/inbox', requireAuth, (req, res) => {
       blocked: isBlocked(me, otherId),
     });
   }
+  for (const f of all('friends').filter(f => f.aId === me || f.bId === me)) {
+    const otherId = f.aId === me ? f.bId : f.aId;
+    if (byOther.has(otherId)) continue;
+    const other = get('users', otherId);
+    if (!other) continue;
+    conversations.push({ user: publicProfile(other, req.user),
+      lastMessage: { body: '🤝 You are friends — say hi!', at: f.at, mine: false },
+      unread: 0, updatedAt: f.at, blocked: isBlocked(me, otherId), friend: true });
+  }
   conversations.sort((a, b) => b.updatedAt - a.updatedAt);
   res.json({ conversations, unreadTotal: conversations.reduce((n, c) => n + c.unread, 0),
     premium: hasPremium(req.user) });
@@ -849,12 +931,12 @@ app.get('/api/inbox/:username', requireAuth, async (req, res) => {
   for (const m of msgs) {
     if (m.toId === req.user._id && !m.readAt) { m.readAt = now(); await put('dm_messages', m); changed = true; }
   }
-  if (changed) emitToUser(target._id, 'dmRead', { by: req.user.username });
+  if (changed) emitToUser(target._id, 'dmRead', { by: displayId(req.user) });
   res.json({
     user: publicProfile(target, req.user),
     messages: msgs.slice(-200).map(m => dmPublic(m, req.user._id)),
     premium: hasPremium(req.user),
-    canSend: msgs.length > 0 || hasPremium(req.user),
+    canSend: msgs.length > 0 || hasPremium(req.user) || areFriends(req.user._id, target._id),
     blocked: isBlocked(req.user._id, target._id),
   });
 });
@@ -863,18 +945,15 @@ app.post('/api/inbox/:username', requireAuth, async (req, res) => {
     const target = dmTarget(req, res);
     if (!target) return;
     const me = get('users', req.user._id) || req.user;
-    if (!profileComplete(me))
-      return res.status(403).json({ error: 'Complete your profile first (country, profile picture and gender) to use direct inbox.',
-        profileIncomplete: true, missingProfileFields: missingProfileFields(me) });
     if (target.status !== 'active') return res.status(400).json({ error: 'That user is not available.' });
     if (isBlocked(me._id, target._id))
       return res.status(403).json({ error: 'You cannot message this user (blocked).' });
     if (!rateLimit('dm:' + me._id, 60, 60 * 1000))
       return res.status(429).json({ error: 'Slow down — anti-spam limit reached.' });
     const existing = dmMessagesFor(me._id, target._id);
-    if (existing.length === 0 && !hasPremium(me)) {
+    if (existing.length === 0 && !hasPremium(me) && !areFriends(me._id, target._id)) {
       return res.status(403).json({
-        error: 'Direct inbox messages are a Premium feature. Upgrade to Premium to message specific users.',
+        error: 'Message friends free, or upgrade to Premium to message specific users.',
         premiumRequired: true,
       });
     }
@@ -1197,6 +1276,10 @@ function matchScore(a, b) {
   return score;
 }
 function eligiblePartner(entry, cand) {
+  const bdOnly = e => e.prefs && e.prefs.countryScope === 'bd';
+  if ((bdOnly(entry) || bdOnly(cand)) &&
+      !((entry.user.country || '') === 'Bangladesh' && (cand.user.country || '') === 'Bangladesh'))
+    return false; /* Bangladesh-only preference respected both ways */
   return cand.socket.id !== entry.socket.id && cand.mode === entry.mode &&
     cand.user._id !== entry.user._id &&               // never self-match
     cand.socket.connected && !cand.socket.data.roomId &&
@@ -1343,8 +1426,11 @@ io.on('connection', socket => {
     try {
       const mode = payload && payload.mode === 'video' ? 'video' : 'text';
       const fresh0 = get('users', user._id) || user;
+      if (payload && GENDER_VALUES.includes(clean(payload.gender, 30))) fresh0.gender = clean(payload.gender, 30);
+      if (payload && clean(payload.country, 60)) fresh0.country = clean(payload.country, 60);
       const prefs = {
         lookingFor: normalizeLookingFor(payload && payload.lookingFor, fresh0.gender),
+        countryScope: payload && payload.countryScope === 'bd' ? 'bd' : 'world',
         country: clean(payload && payload.country, 60),
         language: clean(payload && payload.language, 40),
         interests: Array.isArray(payload && payload.interests)
@@ -1352,12 +1438,6 @@ io.on('connection', socket => {
       };
       const fresh = get('users', user._id) || user;
       socket.data.user = fresh;
-      if (!profileComplete(fresh)) {
-        return socket.emit('profileIncomplete', {
-          message: 'Complete your profile first — add your country, profile picture and gender to start chatting.',
-          missingProfileFields: missingProfileFields(fresh),
-        });
-      }
       const usage = usageFor(fresh._id);
       if (overLimit(usage.connections, limitsFor(fresh).connections)) {
         return socket.emit('limitReached', {
@@ -1367,7 +1447,7 @@ io.on('connection', socket => {
       }
       leaveRoom(socket, true);
       removeFromQueue(socket);
-      if (fresh.lookingFor !== prefs.lookingFor) { fresh.lookingFor = prefs.lookingFor; await put('users', fresh); }
+      fresh.lookingFor = prefs.lookingFor; await put('users', fresh);
       const entry = { socket, user: fresh, mode, prefs, joinedAt: now() };
       socket.data.mode = mode; socket.data.prefs = prefs;
       queue.push(entry);
@@ -1493,11 +1573,34 @@ io.on('connection', socket => {
     socket.emit('blocked', { ok: true });
   });
 
+  /* Mutual-consent friends: both sides agree during a chat, then they can
+     message each other in the Friends inbox later (guest identity based). */
+  socket.on('friendRequest', async () => {
+    const partner = partnerSocket();
+    if (!partner) return socket.emit('chatError', { message: 'No active stranger.' });
+    if (areFriends(user._id, partner.data.user._id))
+      return socket.emit('friendAdded', { username: displayId(partner.data.user), already: true });
+    partner.data.friendRequestFrom = user._id;
+    partner.emit('friendRequestReceived', { alias: socket.data.alias || 'Stranger' });
+    socket.emit('friendRequestSent', { ok: true });
+  });
+  socket.on('friendAccept', async () => {
+    const partner = partnerSocket();
+    if (!partner || socket.data.friendRequestFrom !== partner.data.user._id)
+      return socket.emit('chatError', { message: 'No friend request to accept.' });
+    socket.data.friendRequestFrom = null;
+    if (!areFriends(user._id, partner.data.user._id))
+      await put('friends', { _id: uid(), aId: user._id, bId: partner.data.user._id, at: now() });
+    socket.emit('friendAdded', { username: displayId(partner.data.user) });
+    partner.emit('friendAdded', { username: displayId(user) });
+  });
+  socket.on('friendDecline', () => { socket.data.friendRequestFrom = null; });
+
   socket.on('dmTyping', (payload) => {
-    const target = payload && findByUsername(clean(payload.username, 24));
+    const target = payload && findByIdentifier(clean(payload.username, 24));
     if (!target || target._id === user._id) return;
     if (isBlocked(user._id, target._id)) return;
-    emitToUser(target._id, 'dmTyping', { username: user.username, typing: !!payload.typing });
+    emitToUser(target._id, 'dmTyping', { username: displayId(user), typing: !!payload.typing });
   });
 
   socket.on('disconnect', () => {
@@ -1519,9 +1622,9 @@ if (require.main === module) {
   storeInit().then(() => {
     server.listen(PORT, () => {
       console.log(`[STRANGERX] Live on port ${PORT}${APP_URL ? ' — ' + APP_URL : ''}`);
-      console.log('[STRANGERX] First registered account becomes admin.');
+      console.log('[STRANGERX] Guest mode: no signup. Admin via #/admin-login (claim with ADMIN_SETUP_CODE if no admin yet).');
       startTelegram();
     });
   }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
 }
-module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, blurredAvatarPlaceholder };
+module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, blurredAvatarPlaceholder };
