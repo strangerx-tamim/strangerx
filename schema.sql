@@ -28,3 +28,7 @@ CREATE TABLE IF NOT EXISTS sx_matches         (id TEXT PRIMARY KEY, data JSONB N
 -- matches: {date, at, mode, pair: mf|mm|ff|other, genders[]} — admin matchmaking stats.
 -- users also carry gender + lookingFor (female|male|anyone); settings carry
 -- oppositeGenderMatching / oppositeGenderTargetPct / preferredWaitSeconds.
+CREATE TABLE IF NOT EXISTS sx_friends          (id TEXT PRIMARY KEY, data JSONB NOT NULL);
+-- friends: {aId, bId, at} — mutual-consent friends from random chat (guest identities).
+-- users in guest mode: {guest:true, guestCode:'SX-XXXXXX', guestTokenHash, gender, lookingFor, country, vipUntil, ...}
+-- Public signup/login is disabled; only the admin account has email/password.
