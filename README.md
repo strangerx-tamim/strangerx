@@ -1,9 +1,34 @@
 # STRANGERX — Meet. Chat. Connect. 👑
 
-A complete random stranger chat platform: real accounts, random **text** and **video**
-(WebRTC) matchmaking, profiles with privacy controls, **Premium activation codes** you sell
-via Telegram, unlimited chat for free and Premium users, report/block moderation, and a full **admin dashboard**.
+A complete random stranger chat platform: **guest-only — no signup, just talk.**
+One-tap random **text** and **video** (WebRTC) matchmaking, optional guest photo/privacy
+settings, **Premium activation codes** you sell via Telegram, unlimited chat for free and
+Premium guests, mutual-consent friends inbox, report/block moderation, and a full **admin dashboard**.
 18+ only.
+
+## 👤 Guest mode (current, "apadoto")
+
+- **No public signup/login.** Homepage: pick *I am* + *Looking for* + *Only Bangladesh /
+  Worldwide*, confirm 18+, tap **Start chatting**. No email, password, profile picture or
+  country completion blocks chat.
+- **Guest identity persists on the device:** a random guest token in `localStorage` plus the
+  session cookie. Premium status, bans, abuse flags and friends survive reloads on the same
+  browser. **Clearing browser data = a new guest** (new guest code, Premium/friends lost) —
+  this is stated on the Premium and Privacy pages.
+- Every guest gets a short **guest code** (`SX-XXXXXX`, shown on the Premium page). Buyers
+  send that code to the admin on Telegram (**@demosbro** is the default Buy Now Premium
+  target); grant with `SX-XXXXXX #VIP` in the admin bot, remove with `SX-XXXXXX #notVIP`,
+  or sell a Premium activation code they redeem on the Premium page.
+- **Admin access:** discreet `#/admin-login` route (footer "Admin" link). An existing admin
+  account keeps working there. **If no admin exists yet:** set `ADMIN_SETUP_CODE` (any secret)
+  in Render → Environment, open `#/admin-login` → "Claim admin with setup code", create the
+  admin username/email/password once, then remove `ADMIN_SETUP_CODE` from Render. Claiming is
+  impossible once an admin exists, and public registration (`POST /api/register`) is rejected.
+- **Friends:** during a random chat either side taps 🤝; if both agree they appear in each
+  other's Friends inbox and can message later for free. Premium guests can also message
+  specific users first. There is no identity search.
+- Optional guest avatar/photo upload lives in Settings (never mandatory): blurred placeholder
+  for free partners, clear only for Premium and only if the owner's privacy toggle allows it.
 
 **Stack:** Node.js + Express + Socket.IO (realtime + WebRTC signaling) + PostgreSQL.
 One single app — no build step. Runs on free hosting.
@@ -45,14 +70,14 @@ You need two free accounts (both sign up with GitHub/Google, no card):
    | `SESSION_SECRET` | any long random text (40+ characters) |
    | `APP_URL` | your Render URL, e.g. `https://strangerx.onrender.com` |
 5. Click **Create Web Service**. First deploy takes a few minutes.
-6. Open your URL — **register the first account: that account becomes ADMIN.** 👑
+6. Open your URL — visitors chat as guests immediately. To become admin, set `ADMIN_SETUP_CODE` in Render Environment, open `#/admin-login`, and claim admin once (see Guest mode above). 👑
 
 ### Step 4 — Set up your business
-1. Log in → **Admin → Settings** → add your **Telegram link** (`https://t.me/yourusername`).
-   This is where users message you to buy Premium.
+1. Admin login (`#/admin-login`) → **Admin → Settings** → your **Telegram link**
+   (defaults to `https://t.me/demosbro`). Buy Now Premium sends buyers there.
 2. **Admin → Premium Codes** → generate codes (e.g. 30 days, 1 use each).
 3. When a user pays you (bKash/Nagad/etc. via Telegram), send them one code.
-   They enter it at **Premium → Activate** and Premium turns on instantly, server-side.
+   They enter it at **Premium → Activate** (or you grant by guest code in the bot) and Premium turns on instantly, server-side, tied to their guest identity/device.
 4. Share your Render link with friends. 🎉
 
 ### Free-tier honest limits
@@ -63,8 +88,8 @@ You need two free accounts (both sign up with GitHub/Google, no card):
   **TURN server**: get free credentials at **metered.ca** (free tier) and set
   `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` in Render → Environment.
 - GIF search needs a free **Tenor API key** (`TENOR_API_KEY`).
-- Email verification/reset emails need an SMTP service. Until then, users reset
-  passwords with the **recovery code** shown at registration.
+- Guests have no email/password at all. Only the admin account has a password
+  (recovery code shown at admin claim).
 - A custom domain (e.g. `strangerx.com`) can be added in Render → Settings →
   Custom Domains once you buy one.
 
@@ -90,16 +115,18 @@ To test with Postgres locally, copy `.env.example` to `.env`… note: this app r
 real environment variables, so either export them or run:
 `DATABASE_URL=postgresql://... npm start`
 
-**Test the full flow:** register account A (becomes admin) in one browser and
-account B in a private/incognito window → both tap **Start Random Chat → Find a
-stranger** → you are matched. In Admin, generate a Premium code and redeem it as B.
+**Test the full flow:** open the site in one browser and a private/incognito window →
+both pick gender/looking-for, confirm 18+, tap **Start chatting** → you are matched as
+guests. Claim admin via `ADMIN_SETUP_CODE` + `#/admin-login`, generate a Premium code in
+Admin, and redeem it as a guest.
 
 ---
 
 ## 🔐 What's inside
 
-- **Auth:** scrypt-hashed passwords, HttpOnly session cookies, recovery-code reset,
-  account deletion, rate limiting, 18+ confirmation. First account = admin.
+- **Guest auth:** anonymous guest token (hashed server-side) + HttpOnly session cookie,
+  18+ confirmation, rate limiting. Public registration is rejected by the server; the only
+  password login is the discreet admin login (scrypt-hashed, recovery code).
 - **Matchmaking:** realtime queue, **Looking for** (Female/Male/Anyone, default
   opposite gender) with opposite-gender-weighted matching — males looking for
   females (and vice versa) are matched first, waiting a few seconds for a
@@ -114,24 +141,21 @@ stranger** → you are matched. In Admin, generate a Premium code and redeem it 
   reactions, copy, clear chat, themes/wallpapers/font size/sound/notifications.
 - **Premium:** codes `SX-PREMIUM-YYYY-XXXXXX` (old `SX-VIP-YYYY-XXXXXX` codes still redeem), admin-configured duration/uses/expiry,
   server-side atomic redemption, auto-expiry,
-  profile viewing (privacy-respecting), **direct inbox messages** to specific users (free users can reply, only Premium can start), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (Admin → Settings → "Your Telegram link").
+  clear photo/profile viewing (privacy-respecting), messaging specific users first (friends always message free), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (default @demosbro; Admin → Settings → "Your Telegram link"), where they send their guest code.
 - **Unlimited chat:** free and Premium users both chat without daily connection/message caps (admin limit fields treat 0 as unlimited; defaults are 0).
 - **Video:** WebRTC with server signaling, camera/mic toggles, switch camera,
   fullscreen, connection + network-quality indicator. Camera/mic only after the
   user taps Start. STUN built in, TURN via env vars.
-- **Complete your profile (mandatory):** after signup — and on login for
-  existing incomplete accounts — users must add country, a profile picture,
-  gender and display name before random chat/video/DM unlock. Admins complete
-  it too but always keep Admin panel access. Partner photos are blurred for
-  free users (placeholder only; the clear photo is never sent to them) —
+- **Optional guest photo:** never mandatory. Partner photos are blurred for
+  free guests (placeholder only; the clear photo is never sent to them) —
   tapping shows “Unlock this benefit with Premium” + Buy Now Premium.
   Premium sees the clear photo only if the partner's privacy allows it.
 - **Hidden codenames:** in random text/video chat your real name/username is
   never shown — partners see a random alias (e.g. “Silent Fox #4821”) that
   changes every match, in headers, typing indicator and system messages.
-  Identity is revealed only via Premium profile viewing (privacy-allowed
-  fields) and the Premium DM inbox. Free partners' API payloads contain the
-  alias only.
+  Identity (guest code) is revealed only via Premium profile viewing
+  (privacy-allowed fields) and the Friends inbox after mutual consent.
+  Free partners' API payloads contain the alias only.
 - **Admin:** live stats (real counts only, incl. matches today by gender pair
   and opposite-gender %), opposite-gender matching toggle/target %/wait
   seconds in Settings, Premium code management, user
@@ -142,7 +166,7 @@ stranger** → you are matched. In Admin, generate a Premium code and redeem it 
 
 ## 🗄️ Database
 Tables auto-create on boot: `sx_users`, `sx_sessions`, `sx_vip_codes`,
-`sx_reports`, `sx_blocks`, `sx_usage`, `sx_audit`, `sx_contact_messages`,
+`sx_reports`, `sx_blocks`, `sx_usage`, `sx_audit`, `sx_contact_messages`, `sx_friends`,
 `sx_settings`, `sx_bans`, `sx_flags`, `sx_dm_messages` (JSONB rows — simple and reliable at this scale; see
 `schema.sql` for the relational layout if you outgrow it).
 
@@ -158,17 +182,16 @@ service as you grow. This code is a strong starting point, not legal advice.
 
 Get instant Telegram alerts and ban abusers from your phone:
 
-- **Alerts:** every new signup (username, email, country, age, IP), every login
-  (username, IP, time), reports filed (with conversation snapshot), flagged
-  abusive/harassing messages, Premium code redemptions, and ban/unban actions.
+- **Alerts:** every new guest (guest code, gender/looking-for, country, IP), admin
+  logins, reports filed (with conversation snapshot), flagged abusive/harassing
+  messages, Premium code redemptions, and ban/unban actions.
 - **Abuse filter:** chat messages are scanned server-side for English + Bangla
   (script and romanized) profanity, sexual harassment/solicitation, threats,
   and contact-info sharing (phone numbers, WhatsApp/Telegram handles, emails).
   Flagged messages alert you instantly; repeat offenders are **auto-suspended**
   (default: 3 flags in 24h — change it in Admin → Settings).
-- **Bans that stick:** banning a user (Admin panel or Telegram `#ban username`)
-  blocks their **account + known IPs + device fingerprints**. Register, login
-  and socket connections from a banned IP/device are rejected. Manage bans in
+- **Bans that stick:** banning a guest (Admin panel or Telegram `#ban SX-XXXXXX`)
+  blocks their **account + known IPs + device fingerprints**. Guest start and socket connections from a banned IP/device are rejected. Manage bans in
   Admin → Bans. (Determined users can still switch network/device/VPN — no
   website can fully prevent that — but casual ban evasion is blocked.)
 
@@ -181,21 +204,22 @@ Get instant Telegram alerts and ban abusers from your phone:
    chat ID**.
 4. Render → Environment → add `TELEGRAM_ADMIN_CHAT_ID` = that ID → redeploy.
    Now only your chat receives alerts and can run commands.
-5. Send `/help` to the bot. Commands: `#ban <username>`, `/ban`, `/unban`,
+5. Send `/help` to the bot. Commands: `#ban SX-XXXXXX`, `/ban`, `/unban`,
    `/user`, `/users`, `/online`, `/stats`, `/reports`.
 
-### 👑 Grant / remove Premium from Telegram (by email)
-When a buyer pays you on Telegram, ask for the **email they signed up with**,
-then send your bot one line:
+### 👑 Grant / remove Premium from Telegram (by guest code)
+When a buyer pays you on Telegram, ask for the **guest code** shown on their
+Premium page (`SX-XXXXXX`), then send your bot one line:
 
-- `buyer@mail.com #VIP` → Premium for **30 days**
-- `buyer@mail.com #Premium 90` → Premium for **90 days** (any number of days)
-- `buyer@mail.com #notVIP` → remove Premium immediately
-  (also `#notPremium`, `#removePremium`, `/premium <email> [days]`, `/unpremium <email>`)
+- `SX-AB12CD #VIP` → Premium for **30 days**
+- `SX-AB12CD #Premium 90` → Premium for **90 days** (any number of days)
+- `SX-AB12CD #notVIP` → remove Premium immediately
+  (also `#notPremium`, `#removePremium`, `/premium SX-AB12CD [days]`, `/unpremium SX-AB12CD`)
 
-The bot replies confirming the username, email and expiry date, and the
-user's site updates to Premium instantly if they are online. Unknown emails
-get a "not found" reply. Only your admin chat can do this.
+The bot replies confirming the guest code and expiry date, and the guest's
+site updates to Premium instantly if they are online. Unknown codes get a
+"not found" reply. Only your admin chat can do this. (Legacy email-based
+commands still work for old accounts.)
 
 The bot uses long polling, so no webhook/public URL setup is needed and it
 works on Render's free tier (alerts pause while the free service sleeps and
@@ -203,8 +227,7 @@ resume on wake). If `TELEGRAM_BOT_TOKEN` is unset, the bot is off and the
 site works normally.
 
 **Privacy note:** alerts go only to your private admin chat. They contain
-signup/login details (including email and IP), report snapshots, and excerpts
-of flagged messages — that is the point of moderation alerts, so keep your
-Telegram account secure (enable two-step verification). Other users never see
-each other's emails or IPs in the chat UI. The privacy page discloses the IP /
+guest codes, IPs, report snapshots, and excerpts of flagged messages — that is the point of moderation alerts, so keep your
+Telegram account secure (enable two-step verification). Guests never see
+each other's IPs in the chat UI. The privacy page discloses the IP /
 hashed device fingerprint / Telegram alerts to users.
