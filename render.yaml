@@ -18,6 +18,8 @@ services:
         generateValue: true
       - key: APP_URL
         sync: false
+      - key: ADMIN_SETUP_CODE
+        sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_ADMIN_CHAT_ID
