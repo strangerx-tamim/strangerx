@@ -545,7 +545,21 @@ app.use((req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: IS_PROD ? '1h' : 0 }));
+/* Cache policy: HTML always revalidates so returning visitors get the
+   latest index.html; versioned assets (?v=..., bumped each release in
+   index.html) are immutable for a year; unversioned assets revalidate. */
+app.use(express.static(path.join(__dirname, 'public'), {
+  index: false,
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache');
+    } else if (res.req && res.req.query && res.req.query.v) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
 
 function parseCookies(req) {
   const out = {};
@@ -1167,7 +1181,10 @@ app.get('/api/admin/audit', requireAdmin, (req, res) => {
   res.json({ logs: all('audit').sort((a, b) => b.at - a.at).slice(0, 200) });
 });
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
-app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('*', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
 
 /* ---------------- real-time matchmaking & chat ---------------- */
 const server = http.createServer(app);
