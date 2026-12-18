@@ -25,10 +25,11 @@ CREATE TABLE IF NOT EXISTS sx_flags            (id TEXT PRIMARY KEY, data JSONB 
 CREATE TABLE IF NOT EXISTS sx_dm_messages      (id TEXT PRIMARY KEY, data JSONB NOT NULL);
 -- dm_messages: {threadId, fromId, toId, body, at, readAt} — Premium-started direct inbox threads.
 CREATE TABLE IF NOT EXISTS sx_matches         (id TEXT PRIMARY KEY, data JSONB NOT NULL);
--- matches: {date, at, mode, pair: mf|mm|ff|other, genders[]} — admin matchmaking stats.
--- users also carry gender + lookingFor (female|male|anyone); settings carry
--- oppositeGenderMatching / oppositeGenderTargetPct / preferredWaitSeconds.
+-- matches: {date, at, mode, pair, genders[]} — admin matchmaking stats
+-- (pair/genders are legacy fields, kept for record compatibility).
+-- users still carry legacy gender + lookingFor columns (neutral defaults;
+-- no gender input or gender-based matching anymore).
 CREATE TABLE IF NOT EXISTS sx_friends          (id TEXT PRIMARY KEY, data JSONB NOT NULL);
 -- friends: {aId, bId, at} — mutual-consent friends from random chat (guest identities).
--- users in guest mode: {guest:true, guestCode:'SX-XXXXXX', guestTokenHash, gender, lookingFor, country, vipUntil, ...}
+-- users in guest mode: {guest:true, guestCode:'SX-XXXXXX', guestTokenHash, country, vipUntil, ...} (+ legacy gender/lookingFor)
 -- Public signup/login is disabled; only the admin account has email/password.
