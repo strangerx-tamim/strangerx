@@ -272,11 +272,10 @@ async function ensureGuest(extra) {
   const g = Object.assign({}, guestStore(), extra || {});
   const d = await post('/api/guest/start', {
     guestToken: g.token || '', deviceId: deviceId(), confirm18: true,
-    gender: g.gender || 'Prefer not to say', lookingFor: g.lookingFor || '',
     country: g.country || 'Bangladesh',
   });
   g.token = d.guestToken; g.confirm18 = true;
-  g.gender = d.user.gender; g.lookingFor = d.user.lookingFor; g.country = d.user.country;
+  delete g.gender; delete g.lookingFor; g.country = d.user.country;
   if (extra && extra.countryScope) g.countryScope = extra.countryScope;
   saveGuestStore(g);
   state.user = d.user;
@@ -286,18 +285,8 @@ async function ensureGuest(extra) {
 function guestFormHtml() {
   const g = guestStore();
   const u = state.user;
-  const gender = (u && u.gender) || g.gender || '';
-  const looking = (u && u.lookingFor) || g.lookingFor || '';
   const scope = g.countryScope || 'bd';
-  const gOpt = v => '<option' + (gender === v ? ' selected' : '') + '>' + v + '</option>';
-  const lOpt = (v, label) => '<option value="' + v + '"' + (looking === v ? ' selected' : '') + '>' + label + '</option>';
   return '<div class="card form-card wide" style="margin:18px auto"><div id="form-msg"></div>' +
-    '<div class="row2"><label class="field">I am<select id="guest-gender">' +
-    '<option value="" disabled' + (gender ? '' : ' selected') + '>Choose…</option>' +
-    gOpt('Male') + gOpt('Female') + gOpt('Other') + gOpt('Prefer not to say') + '</select></label>' +
-    '<label class="field">Looking for<select id="guest-looking">' +
-    '<option value="">Opposite gender (recommended)</option>' +
-    lOpt('female', '👩 Female') + lOpt('male', '👨 Male') + lOpt('anyone', '🌍 Anyone') + '</select></label></div>' +
     '<div class="row2"><label class="field">Match with<select id="guest-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
     '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>🌍 Worldwide</option></select></label>' +
@@ -306,24 +295,21 @@ function guestFormHtml() {
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="hero-cta" style="margin-top:8px">' +
     '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button></div>' +
-    '<p class="center mt muted">🎯 Looking for improves your chances — most matches follow it, depending on who is online. No fake profiles, ever. ' +
+    '<p class="center mt muted">⚡ Instant matching with a real stranger — no fake profiles, ever. ' +
     'In chat you appear under a hidden codename that changes every match.</p></div>';
 }
 function readGuestForm() {
-  const gender = $('#guest-gender') ? $('#guest-gender').value : '';
-  if (!gender) { $('#form-msg').innerHTML = '<div class="error-box">Please choose: I am…</div>'; return null; }
   if (!($('#guest-18') && $('#guest-18').checked)) {
     $('#form-msg').innerHTML = '<div class="error-box">Please confirm you are 18 or older.</div>'; return null;
   }
-  return { gender, lookingFor: $('#guest-looking').value, country: $('#guest-country').value,
-    countryScope: $('#guest-scope').value };
+  return { country: $('#guest-country').value, countryScope: $('#guest-scope').value };
 }
 async function startGuestChat() {
   const form = readGuestForm();
   if (!form) return;
   try {
     await ensureGuest(form);
-    const prefs = { lookingFor: form.lookingFor || defaultLookingFor(), country: form.country,
+    const prefs = { country: form.country,
       countryScope: form.countryScope, language: '', interests: [] };
     localStorage.setItem('sx_prefs', JSON.stringify(prefs));
     location.hash = '#/chat';
@@ -348,7 +334,7 @@ function viewHome() {
     '<div class="grid grid-3">' +
     feature('⚡', 'Instant Matchmaking', 'One tap and you are talking to a real stranger — no account, no profile to complete.') +
     feature('🎭', 'Stay Anonymous', 'A hidden codename in every chat. Only Premium members can view what your privacy settings allow.') +
-    feature('🎯', 'Smart Matching', 'Pick who you are looking for — most matches follow it, depending on who is online. Bangladesh-only or worldwide.') +
+    feature('🇧🇩', 'Bangladesh or Worldwide', 'Match only with people in Bangladesh, or open it up to strangers anywhere in the world.') +
     feature('👑', 'Premium Experience', 'Chat is unlimited for everyone. Premium unlocks clear photos/profiles, priority matching and exclusive stickers.') +
     feature('🤝', 'Friends', 'Great chat? Both sides agree and you can talk again later in your Friends inbox.') +
     feature('🛡️', 'Safety First', 'Report and block in one tap, abuse filtering, and bans that stick to device and IP.') +
@@ -431,24 +417,12 @@ const STICKERS = {
 const PREMIUM_STICKERS = ['vip-👑', 'vip-💎', 'vip-🦄', 'vip-🔥', 'vip-😈', 'vip-👽', 'vip-🤖', 'vip-🐉', 'vip-🌌', 'vip-⚡'];
 const EMOJIS = ['😀', '😁', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😴', '😢', '😭', '😡', '🥳', '🤯', '😱', '👍', '👎', '👏', '🙏', '💪', '🔥', '❤️', '💔', '💯', '✨', '🎉', '🍕', '☕', '⚽', '🎮', '🎵', '🌙', '☀️', '🌧️', '🇧🇩'];
 
-function defaultLookingFor() {
-  const g = state.user && state.user.gender;
-  if (state.user && state.user.lookingFor) return state.user.lookingFor;
-  return g === 'Male' ? 'female' : g === 'Female' ? 'male' : 'anyone';
-}
 function prefsFormHtml() {
   const p = JSON.parse(localStorage.getItem('sx_prefs') || '{}');
-  const looking = p.lookingFor || defaultLookingFor();
-  const lookOpt = (v, label) => '<option value="' + v + '"' + (looking === v ? ' selected' : '') + '>' + label + '</option>';
   const g = guestStore();
-  const gender = (state.user && state.user.gender) || g.gender || '';
   const scope = p.countryScope || g.countryScope || 'bd';
   return '<div class="card form-card wide"><h1>💬 Random Chat</h1>' +
-    '<p class="muted">Tell us who you would like to meet. 🎯 Looking for strongly improves your chances — most of your matches will follow it, but it depends on who is online right now, so it is not guaranteed. No fake profiles, ever. If nobody preferred is available after a few seconds, we connect you with someone available instead of making you wait.</p>' +
-    '<div class="row2"><label class="field">I am<select id="pref-gender">' +
-    ['Male', 'Female', 'Other', 'Prefer not to say'].map(x => '<option' + (gender === x ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label>' +
-    '<label class="field">Looking for<select id="pref-looking">' +
-    lookOpt('female', '👩 Female') + lookOpt('male', '👨 Male') + lookOpt('anyone', '🌍 Anyone') + '</select></label></div>' +
+    '<p class="muted">One tap and you are matched instantly with a real stranger who is online right now. No fake profiles, ever.</p>' +
     '<label class="field">Match with<select id="pref-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
     '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>🌍 Worldwide</option></select></label>' +
@@ -462,9 +436,7 @@ function prefsFormHtml() {
 }
 function readPrefs() {
   const prefs = {
-    gender: $('#pref-gender') ? $('#pref-gender').value : undefined,
     countryScope: $('#pref-scope') ? $('#pref-scope').value : 'world',
-    lookingFor: $('#pref-looking') ? $('#pref-looking').value : defaultLookingFor(),
     country: $('#pref-country') ? $('#pref-country').value : '',
     language: $('#pref-language') ? $('#pref-language').value : '',
     interests: $('#pref-interests') ? $('#pref-interests').value.split(',').map(s => s.trim()).filter(Boolean) : [],
@@ -590,8 +562,7 @@ function bindChatCommon() {
   if (start) start.addEventListener('click', async () => {
     const prefs = readPrefs();
     try {
-      await ensureGuest({ gender: prefs.gender, lookingFor: prefs.lookingFor,
-        country: prefs.country || 'Bangladesh', countryScope: prefs.countryScope });
+      await ensureGuest({ country: prefs.country || 'Bangladesh', countryScope: prefs.countryScope });
     } catch (err) { toast('⚠️ ' + err.message); return; }
     findStranger(prefs);
   });
@@ -635,7 +606,7 @@ function partnerProfileModal() {
   const prof = p.profile;
   showModal(avatarHtml(prof, 'lg') + '<h2>' + esc(prof.displayName) + ' ' + premiumBadge(p) + '</h2>' +
     '<p class="muted">In this chat: ' + esc(p.alias || 'Stranger') + '</p>' +
-    '<p>@' + esc(prof.username) + (prof.country ? ' · ' + esc(prof.country) : '') + (prof.language ? ' · ' + esc(prof.language) : '') + (prof.gender ? ' · ' + esc(prof.gender) : '') + '</p>' +
+    '<p>@' + esc(prof.username) + (prof.country ? ' · ' + esc(prof.country) : '') + (prof.language ? ' · ' + esc(prof.language) : '') + '</p>' +
     (prof.bio ? '<p>' + esc(prof.bio) + '</p>' : '') +
     (prof.interests && prof.interests.length ? '<p>' + prof.interests.map(i => '<span class="pill pill-grey" style="margin:2px">' + esc(i) + '</span>').join('') + '</p>' : '') +
     '<p class="muted" style="font-size:13px">Member since ' + fmtDate(prof.createdAt) + '. Only information this user chose to share is shown.</p>' +
@@ -781,14 +752,8 @@ function viewProfile() {
     '<p class="muted">Optional photo & details — chat works without them. They are saved on this device\'s guest identity.</p></div>' +
     '<div id="form-msg"></div><form id="profile-form">' +
     '<label class="field">Profile picture (optional)<input type="file" id="avatar-input" accept="image/png,image/jpeg,image/webp"></label>' +
-    '<div class="row2"><label class="field">Display name<input name="displayName" value="' + esc(u.displayName) + '"></label>' +
-    '<label class="field">Gender<select name="gender">' +
-    ['Male', 'Female', 'Other', 'Prefer not to say'].map(g => '<option ' + (u.gender === g ? 'selected' : '') + '>' + g + '</option>').join('') + '</select></label></div>' +
-    '<label class="field">Looking for<select name="lookingFor">' +
-    [['female', '👩 Female'], ['male', '👨 Male'], ['anyone', '🌍 Anyone']].map(o =>
-      '<option value="' + o[0] + '"' + ((u.lookingFor || defaultLookingFor()) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') +
-    '</select></label>' +
-    '<p class="muted mb">🎯 Most matches will follow your Looking for choice, depending on who is online. In random chat your real name is hidden behind a codename that changes every match.</p>' +
+    '<label class="field">Display name<input name="displayName" value="' + esc(u.displayName) + '"></label>' +
+    '<p class="muted mb">🕵️ In random chat your real name is hidden behind a codename that changes every match.</p>' +
     '<div class="row2"><label class="field">Country<select name="country">' + options(COUNTRIES, u.country) + '</select></label>' +
     '<label class="field">Language<select name="language">' + options(LANGUAGES, u.language) + '</select></label></div>' +
     '<label class="field">Interests (comma separated)<input name="interests" value="' + esc((u.interests || []).join(', ')) + '"></label>' +
@@ -799,7 +764,6 @@ function viewProfile() {
     check('p_country', 'Show my country', p.country !== false) +
     check('p_interests', 'Show my interests', p.interests !== false) +
     check('p_age', 'Show my age', p.age === true) +
-    check('p_gender', 'Show my gender', p.gender === true) +
     '<button class="btn btn-primary btn-block mt" type="submit">Save guest settings</button></form>' +
     '<p class="center mt"><a href="#/settings" style="color:var(--blue)">⚙️ Appearance & guest identity</a></p></div>';
 }
@@ -820,13 +784,13 @@ function bindProfile() {
       const d = await api('/api/profile', {
         method: 'PUT',
         body: JSON.stringify({
-          displayName: f.get('displayName'), gender: f.get('gender'), lookingFor: f.get('lookingFor'), country: f.get('country'),
+          displayName: f.get('displayName'), country: f.get('country'),
           language: f.get('language'), bio: f.get('bio'),
           interests: String(f.get('interests') || '').split(',').map(s => s.trim()).filter(Boolean),
           avatar: avatarData === null ? undefined : avatarData,
           privacy: {
             photo: !!f.get('p_photo'), bio: !!f.get('p_bio'), country: !!f.get('p_country'),
-            interests: !!f.get('p_interests'), age: !!f.get('p_age'), gender: !!f.get('p_gender'),
+            interests: !!f.get('p_interests'), age: !!f.get('p_age'),
           },
         }),
       });
@@ -1091,7 +1055,7 @@ function viewSafety() {
 }
 function viewPrivacy() {
   return '<div class="prose"><h1>Privacy Policy</h1><p>Last updated: ' + fmtDate(Date.now()) + '</p>' +
-    '<h2>What we collect</h2><ul><li>Guest data: an anonymous guest code, gender/looking-for/country choices, and optional photo/details you choose to add. No email or password for guests.</li>' +
+    '<h2>What we collect</h2><ul><li>Guest data: an anonymous guest code, country choice, and optional photo/details you choose to add. No email or password for guests.</li>' +
     '<li>Usage data: daily connection/message counts for stats (chat is unlimited), last-seen time, Premium status.</li>' +
     '<li>Safety data: reports you send (including a short snapshot of that conversation), blocks, admin audit logs, your IP address and a hashed device fingerprint used only to enforce bans, and automated abuse-filter flags. New-guest, report and flagged-message alerts may be sent to the administrator\'s private Telegram bot.</li></ul>' +
     '<h2>Conversations</h2><p>Random stranger chats are <strong>not stored permanently</strong> — they exist in server memory during your session only, ' +
@@ -1161,8 +1125,7 @@ async function bindAdmin() {
         card(s.todayMessages, 'Messages today') + card(s.contactMessages, 'New contact messages') +
         card(s.bannedUsers || 0, 'Banned users') + card(s.activeBans || 0, 'Active IP/device bans') +
         card(s.flags24h || 0, 'Abuse flags (24h)') + card(s.telegramBot ? (s.telegramClaimed ? 'On' : 'Unclaimed') : 'Off', 'Telegram bot') +
-        card((s.matchesToday ? s.matchesToday.total : 0), 'Matches today') +
-        card((s.matchesToday && s.matchesToday.oppositePct != null ? s.matchesToday.oppositePct + '%' : '—'), 'Opposite-gender matches today (M–F ' + (s.matchesToday ? s.matchesToday.mf : 0) + ' · M–M ' + (s.matchesToday ? s.matchesToday.mm : 0) + ' · F–F ' + (s.matchesToday ? s.matchesToday.ff : 0) + ' · other ' + (s.matchesToday ? s.matchesToday.other : 0) + ')') + '</div>' +
+        card((s.matchesToday ? s.matchesToday.total : 0), 'Matches today') + '</div>' +
         '<div class="card"><h3>Quick actions</h3><p class="mb">Generate Premium codes to sell via Telegram, set your Telegram link, and review reports.</p>' +
         '<button class="btn btn-gold" data-goto="codes">🎟️ Generate Premium codes</button> ' +
         '<button class="btn btn-ghost" data-goto="settings">⚙️ Set Telegram link</button> ' +
@@ -1270,11 +1233,7 @@ async function bindAdmin() {
         '<div class="row2"><label class="field">Free messages/day (0 = unlimited)<input name="freeDailyMessages" type="number" value="' + s.freeDailyMessages + '"></label>' +
         '<label class="field">Premium messages/day (0 = unlimited)<input name="vipDailyMessages" type="number" value="' + s.vipDailyMessages + '"></label></div>' +
         '<label class="field">Auto-suspend after abuse flags (per 24h)<input name="abuseFlagThreshold" type="number" min="1" value="' + (s.abuseFlagThreshold || 3) + '"></label>' +
-        '<h3 class="mt mb">🎯 Opposite-gender matchmaking</h3>' +
-        '<label class="check"><input type="checkbox" name="oppositeGenderMatching"' + (s.oppositeGenderMatching !== false ? ' checked' : '') + '><span>Prefer opposite-gender / Looking-for matches</span></label>' +
-        '<div class="row2"><label class="field">Opposite-gender target %<input name="oppositeGenderTargetPct" type="number" min="0" max="100" value="' + (s.oppositeGenderTargetPct == null ? 75 : s.oppositeGenderTargetPct) + '"></label>' +
-        '<label class="field">Wait for preferred gender (seconds)<input name="preferredWaitSeconds" type="number" min="0" max="120" value="' + (s.preferredWaitSeconds == null ? 10 : s.preferredWaitSeconds) + '"></label></div>' +
-        '<p class="muted mb">Males looking for females (and vice versa) are matched first; after the wait, anyone available is used so nobody waits forever. Real ratio depends on who is online — no fake profiles.</p>' +
+        '<p class="muted mb">⚡ Matchmaking is instant and first-available (Bangladesh-only preference respected, Premium priority, blocks/bans respected). No fake profiles.</p>' +
         '<p class="muted mb">✈️ Telegram admin bot: ' + (d.telegramBot ? (d.telegramClaimed ? 'connected ✅ — new-guest/report/abuse alerts go to your Telegram.' : 'token set but unclaimed — message your bot /start, then set TELEGRAM_ADMIN_CHAT_ID in Render.') : 'off — set TELEGRAM_BOT_TOKEN in Render env to enable alerts + #ban commands (see README).') + '</p>' +
         '<label class="check"><input type="checkbox" name="maintenance"' + (s.maintenance ? ' checked' : '') + '><span>Maintenance mode (guests cannot chat)</span></label>' +
         '<button class="btn btn-primary" type="submit">Save settings</button></form></div>';
@@ -1289,9 +1248,6 @@ async function bindAdmin() {
               freeDailyConnections: f.get('freeDailyConnections'), vipDailyConnections: f.get('vipDailyConnections'),
               freeDailyMessages: f.get('freeDailyMessages'), vipDailyMessages: f.get('vipDailyMessages'),
               maintenance: !!f.get('maintenance'), abuseFlagThreshold: f.get('abuseFlagThreshold'),
-              oppositeGenderMatching: !!f.get('oppositeGenderMatching'),
-              oppositeGenderTargetPct: f.get('oppositeGenderTargetPct'),
-              preferredWaitSeconds: f.get('preferredWaitSeconds'),
             }),
           });
           state.config = Object.assign({}, state.config, r.settings);
