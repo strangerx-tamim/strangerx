@@ -1,13 +1,12 @@
 'use strict';
-/* STRANGERX frontend — hash-routed SPA, Socket.IO realtime, WebRTC video. */
+/* STRANGERX frontend — hash-routed SPA, Socket.IO realtime text chat. */
 const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const state = {
   user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 0, vipDailyConnections: 0 },
   socket: null, online: 0,
-  chat: { status: 'idle', mode: 'text', partner: null, roomId: null, msgs: [], typing: false, prefs: null },
-  video: { stream: null, pc: null, offerer: false, facing: 'user', qualityTimer: null },
+  chat: { status: 'idle', partner: null, roomId: null, msgs: [], typing: false, prefs: null },
   inbox: { conversations: [], unread: 0, threadUser: null, messages: [], canSend: false, blocked: false, typing: false },
 };
 const ui = Object.assign({ theme: 'dark', wallpaper: 'none', font: 16, sound: true, notifications: false },
@@ -114,7 +113,6 @@ function renderChrome(route) {
   const u = state.user;
   const links =
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '">💬 Chat</a>' +
-      '<a href="#/video" class="' + (route === 'video' ? 'active' : '') + '">📹 Video</a>' +
       '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '">🤝 Friends' +
         (state.inbox.unread ? ' <span class="pill pill-gold">' + state.inbox.unread + '</span>' : '') + '</a>' +
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '">👑 Premium</a>' +
@@ -131,7 +129,6 @@ function renderChrome(route) {
     try { await post('/api/logout'); } catch (err) { /* ignore */ }
     state.user = null;
     if (state.socket) { state.socket.disconnect(); state.socket = null; }
-    stopVideo();
     location.hash = '#/';
     render();
   });
@@ -141,7 +138,6 @@ function renderChrome(route) {
   $('#bottomnav').innerHTML =
       '<a href="#/" class="' + (route === 'home' ? 'active' : '') + '"><span>🏠</span>Home</a>' +
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>💬</span>Chat</a>' +
-      '<a href="#/video" class="' + (route === 'video' ? 'active' : '') + '"><span>📹</span>Video</a>' +
       '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>🤝</span>Friends' +
         (state.inbox.unread ? ' (' + state.inbox.unread + ')' : '') + '</a>' +
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>👑</span>Premium</a>';
@@ -167,17 +163,14 @@ function connectSocket() {
   socket.on('searchCancelled', () => { state.chat.status = 'idle'; if (isChatRoute()) render(); });
   socket.on('matched', d => {
     state.chat.status = 'matched'; state.chat.partner = d.partner; state.chat.roomId = d.roomId;
-    state.chat.mode = d.mode; state.chat.msgs = []; state.chat.typing = false;
-    state.video.offerer = d.offerer;
+    state.chat.msgs = []; state.chat.typing = false;
     if (state.user && d.usage) state.user.usage = Object.assign({}, state.user.usage, { connections: d.usage.connections });
     toast('🎉 Connected with ' + d.partner.displayName + '!');
     beep();
     if (isChatRoute()) render();
-    if (d.mode === 'video') startPeer();
   });
   socket.on('partnerLeft', d => {
     state.chat.status = 'left'; state.chat.typing = false;
-    teardownPeer();
     toast(d.reason || 'Stranger disconnected.');
     if (isChatRoute()) render();
   });
@@ -202,7 +195,6 @@ function connectSocket() {
     const m = state.chat.msgs.find(x => x.id === d.id);
     if (m) { m.reaction = d.emoji; renderReaction(d.id); }
   });
-  socket.on('signal', d => handleSignal(d));
   socket.on('limitReached', d => {
     state.chat.status = 'idle';
     premiumModal(d.message || 'You have reached your daily chat limit.');
@@ -222,7 +214,7 @@ function connectSocket() {
   socket.on('chatError', d => toast('⚠️ ' + d.message));
   socket.on('reported', () => toast('🛡️ Report sent. Our team will review it. Thank you.'));
   socket.on('blocked', () => { state.chat.status = 'left'; toast('🚫 Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
-  socket.on('requeue', d => { findStranger(d.mode, d.prefs); });
+  socket.on('requeue', d => { findStranger(d.prefs); });
   socket.on('dmMessage', d => {
     state.inbox.unread += 1;
     beep();
@@ -252,18 +244,17 @@ function connectSocket() {
     if (err.message === 'unauthorized') { state.user = null; }
   });
 }
-function isChatRoute() { const r = route(); return r === 'chat' || r === 'video'; }
+function isChatRoute() { return route() === 'chat'; }
 function route() {
   const h = location.hash.replace(/^#\/?/, '').split('?')[0];
   return h || 'home';
 }
-function findStranger(mode, prefs) {
+function findStranger(prefs) {
   connectSocket();
-  state.chat.mode = mode;
   state.chat.prefs = prefs || state.chat.prefs || {};
   state.chat.status = 'searching';
   state.chat.msgs = [];
-  state.socket.emit('findStranger', Object.assign({ mode }, state.chat.prefs));
+  state.socket.emit('findStranger', Object.assign({}, state.chat.prefs));
   render();
 }
 
@@ -314,8 +305,7 @@ function guestFormHtml() {
     '<label class="check"><input type="checkbox" id="guest-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="hero-cta" style="margin-top:8px">' +
-    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button>' +
-    '<button class="btn btn-ghost" id="start-video" style="font-size:17px;padding:17px 30px">📹 Video chat</button></div>' +
+    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button></div>' +
     '<p class="center mt muted">🎯 Looking for improves your chances — most matches follow it, depending on who is online. No fake profiles, ever. ' +
     'In chat you appear under a hidden codename that changes every match.</p></div>';
 }
@@ -328,7 +318,7 @@ function readGuestForm() {
   return { gender, lookingFor: $('#guest-looking').value, country: $('#guest-country').value,
     countryScope: $('#guest-scope').value };
 }
-async function startGuestChat(mode) {
+async function startGuestChat() {
   const form = readGuestForm();
   if (!form) return;
   try {
@@ -336,10 +326,9 @@ async function startGuestChat(mode) {
     const prefs = { lookingFor: form.lookingFor || defaultLookingFor(), country: form.country,
       countryScope: form.countryScope, language: '', interests: [] };
     localStorage.setItem('sx_prefs', JSON.stringify(prefs));
-    location.hash = mode === 'video' ? '#/video' : '#/chat';
+    location.hash = '#/chat';
     render();
-    if (mode === 'video') { const ok = await enableCamera(); if (!ok) return; }
-    findStranger(mode, prefs);
+    findStranger(prefs);
   } catch (err) {
     const box = $('#form-msg');
     if (box) box.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>';
@@ -347,20 +336,19 @@ async function startGuestChat(mode) {
   }
 }
 function bindHome() {
-  const t = $('#start-text'), v = $('#start-video');
-  if (t) t.addEventListener('click', () => startGuestChat('text'));
-  if (v) v.addEventListener('click', () => startGuestChat('video'));
+  const t = $('#start-text');
+  if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
   return '<section class="hero"><h1>Talk to one random stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
-    '<p class="sub">Instant random text & video chat. Unlimited for everyone. 18+ only.</p>' +
+    '<p class="sub">Instant random text chat. Unlimited for everyone. 18+ only.</p>' +
     '<p class="mt"><span class="online-pill"><span class="dot"></span><span id="hero-online">' + state.online + '</span>&nbsp;people online now</span></p>' +
     '<span class="age-badge">🔞 18+ ONLY</span></section>' +
     guestFormHtml() +
     '<div class="grid grid-3">' +
     feature('⚡', 'Instant Matchmaking', 'One tap and you are talking to a real stranger — no account, no profile to complete.') +
     feature('🎭', 'Stay Anonymous', 'A hidden codename in every chat. Only Premium members can view what your privacy settings allow.') +
-    feature('📹', 'Video Chat', 'Face-to-face random video with camera/mic controls. Your camera only turns on when you tap Start.') +
+    feature('🎯', 'Smart Matching', 'Pick who you are looking for — most matches follow it, depending on who is online. Bangladesh-only or worldwide.') +
     feature('👑', 'Premium Experience', 'Chat is unlimited for everyone. Premium unlocks clear photos/profiles, priority matching and exclusive stickers.') +
     feature('🤝', 'Friends', 'Great chat? Both sides agree and you can talk again later in your Friends inbox.') +
     feature('🛡️', 'Safety First', 'Report and block in one tap, abuse filtering, and bans that stick to device and IP.') +
@@ -448,14 +436,14 @@ function defaultLookingFor() {
   if (state.user && state.user.lookingFor) return state.user.lookingFor;
   return g === 'Male' ? 'female' : g === 'Female' ? 'male' : 'anyone';
 }
-function prefsFormHtml(mode) {
+function prefsFormHtml() {
   const p = JSON.parse(localStorage.getItem('sx_prefs') || '{}');
   const looking = p.lookingFor || defaultLookingFor();
   const lookOpt = (v, label) => '<option value="' + v + '"' + (looking === v ? ' selected' : '') + '>' + label + '</option>';
   const g = guestStore();
   const gender = (state.user && state.user.gender) || g.gender || '';
   const scope = p.countryScope || g.countryScope || 'bd';
-  return '<div class="card form-card wide"><h1>' + (mode === 'video' ? '📹 Video Chat' : '💬 Random Chat') + '</h1>' +
+  return '<div class="card form-card wide"><h1>💬 Random Chat</h1>' +
     '<p class="muted">Tell us who you would like to meet. 🎯 Looking for strongly improves your chances — most of your matches will follow it, but it depends on who is online right now, so it is not guaranteed. No fake profiles, ever. If nobody preferred is available after a few seconds, we connect you with someone available instead of making you wait.</p>' +
     '<div class="row2"><label class="field">I am<select id="pref-gender">' +
     ['Male', 'Female', 'Other', 'Prefer not to say'].map(x => '<option' + (gender === x ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></label>' +
@@ -468,9 +456,8 @@ function prefsFormHtml(mode) {
     '<div class="row2"><label class="field">Preferred country<select id="pref-country">' + options(COUNTRIES, p.country, 'Any country') + '</select></label>' +
     '<label class="field">Preferred language<select id="pref-language">' + options(LANGUAGES, p.language, 'Any language') + '</select></label></div>' +
     '<label class="field">Shared interests (comma separated)<input id="pref-interests" value="' + esc((p.interests || []).join(', ')) + '" placeholder="Anime, Gaming, Music"></label>' +
-    (mode === 'video' ? '<p class="muted mb">📷 Your camera and microphone stay OFF until you tap the button below. Never share personal details on video, and report anyone who behaves badly.</p>' : '') +
     '<button class="btn btn-primary btn-block" id="start-find" style="font-size:17px;padding:17px">' +
-    (mode === 'video' ? '📹 Turn on camera & find stranger' : '⚡ Find a stranger') + '</button>' +
+    '⚡ Find a stranger</button>' +
     '<p class="center mt muted">18+ only · Be kind · <a href="#/safety" style="color:var(--blue)">Safety rules</a></p></div>';
 }
 function readPrefs() {
@@ -485,13 +472,13 @@ function readPrefs() {
   localStorage.setItem('sx_prefs', JSON.stringify(prefs));
   return prefs;
 }
-function searchingHtml(mode) {
+function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
-    (mode === 'video' ? '📹' : '💬') + '</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
+    '💬</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
     '<p class="muted mt">' + state.online + ' people online right now. Hang tight — good conversations are worth a few seconds.</p>' +
     '<p class="mt"><button class="btn btn-ghost" id="cancel-search">Cancel</button></p></div>';
 }
-function leftHtml(mode) {
+function leftHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div style="font-size:60px">👋</div>' +
     '<h2 style="font-size:26px;font-weight:900">Stranger disconnected</h2>' +
     '<p class="muted mt">That conversation ended. Ready to meet someone new?</p>' +
@@ -512,9 +499,9 @@ function chatHeadHtml() {
 }
 function viewChat() {
   const c = state.chat;
-  if (c.status === 'searching' && c.mode === 'text') return searchingHtml('text');
-  if (c.status === 'left' && c.mode === 'text') return leftHtml('text');
-  if (c.status !== 'matched' || c.mode !== 'text') return prefsFormHtml('text');
+  if (c.status === 'searching') return searchingHtml();
+  if (c.status === 'left') return leftHtml();
+  if (c.status !== 'matched') return prefsFormHtml();
   return '<div class="chat-shell">' + chatHeadHtml() +
     '<div class="messages" id="messages"><div class="sys-msg">🎉 You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.</div></div>' +
     '<div id="picker-slot"></div>' +
@@ -598,7 +585,7 @@ function sendChat(type, body) {
      handled by mapping below */
   setTimeout(() => { if (msg.status === 'Sending') { msg.status = 'Sent'; updateMsgMeta(msg.id); } }, 900);
 }
-function bindChatCommon(mode) {
+function bindChatCommon() {
   const start = $('#start-find');
   if (start) start.addEventListener('click', async () => {
     const prefs = readPrefs();
@@ -606,24 +593,18 @@ function bindChatCommon(mode) {
       await ensureGuest({ gender: prefs.gender, lookingFor: prefs.lookingFor,
         country: prefs.country || 'Bangladesh', countryScope: prefs.countryScope });
     } catch (err) { toast('⚠️ ' + err.message); return; }
-    if (mode === 'video') {
-      const ok = await enableCamera();
-      if (!ok) return;
-    }
-    findStranger(mode, prefs);
+    findStranger(prefs);
   });
   const cancel = $('#cancel-search');
-  if (cancel) cancel.addEventListener('click', () => { state.socket.emit('cancelSearch'); state.chat.status = 'idle'; stopVideo(); render(); });
+  if (cancel) cancel.addEventListener('click', () => { state.socket.emit('cancelSearch'); state.chat.status = 'idle'; render(); });
   const again = $('#find-again');
-  if (again) again.addEventListener('click', async () => {
-    if (mode === 'video' && !state.video.stream) { const ok = await enableCamera(); if (!ok) return; }
-    findStranger(mode, state.chat.prefs || {});
+  if (again) again.addEventListener('click', () => {
+    findStranger(state.chat.prefs || {});
   });
   const next = $('#next-btn');
-  if (next) next.addEventListener('click', () => { teardownPeer(); state.socket.emit('nextStranger'); state.chat.status = 'searching'; render(); });
+  if (next) next.addEventListener('click', () => { state.socket.emit('nextStranger'); state.chat.status = 'searching'; render(); });
   const disc = $('#disconnect-btn');
   if (disc) disc.addEventListener('click', () => {
-    teardownPeer(); stopVideo();
     state.socket.emit('disconnectChat');
     state.chat.status = 'idle'; state.chat.partner = null;
     render();
@@ -635,7 +616,7 @@ function bindChatCommon(mode) {
     showModal('<div class="crown">🚫</div><h2>Block this stranger?</h2><p>You will never be matched with them again, and this chat will end.</p>' +
       '<button class="btn btn-danger btn-block" id="confirm-block">Block & end chat</button>' +
       '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
-    $('#confirm-block').addEventListener('click', () => { teardownPeer(); state.socket.emit('block'); closeModal(); });
+    $('#confirm-block').addEventListener('click', () => { state.socket.emit('block'); closeModal(); });
   });
   const prof = $('#partner-profile');
   if (prof) prof.addEventListener('click', partnerProfileModal);
@@ -702,7 +683,7 @@ function chatSettingsModal() {
   });
 }
 function bindChat() {
-  bindChatCommon('text');
+  bindChatCommon();
   const input = $('#composer-input');
   if (!input) return;
   state.chat.msgs.forEach(m => appendMessage(m, m.mine));
@@ -788,168 +769,6 @@ function togglePicker(kind) {
   showCat(cats[0]);
 }
 
-/* ---------------- video (WebRTC) ---------------- */
-function viewVideo() {
-  const c = state.chat;
-  if (c.status === 'searching' && c.mode === 'video')
-    return '<div style="max-width:820px;margin:auto">' + videoStageHtml('Searching for a stranger…') + searchingHtml('video') + '</div>';
-  if (c.status === 'left' && c.mode === 'video') return leftHtml('video');
-  if (c.status !== 'matched' || c.mode !== 'video') return prefsFormHtml('video');
-  return '<div style="max-width:820px;margin:auto"><div class="card" style="padding:16px">' + chatHeadHtml() +
-    '<div class="mt"></div>' + videoStageHtml('Connecting video…') +
-    '<div class="video-controls">' +
-    '<button class="vc-btn" id="vc-mic" title="Mute / unmute">🎤</button>' +
-    '<button class="vc-btn" id="vc-cam" title="Camera on/off">📹</button>' +
-    '<button class="vc-btn" id="vc-switch" title="Switch camera">🔄</button>' +
-    '<button class="vc-btn" id="vc-full" title="Full screen">⛶</button>' +
-    '<button class="vc-btn end" id="vc-next">Next ⏭️</button></div>' +
-    '<p class="center muted mt" id="vc-status">Connection: starting…</p>' +
-    '<div class="messages" id="messages" style="max-height:220px;border:1px solid var(--border);border-radius:18px;margin-top:14px"></div>' +
-    '<div class="composer" style="border:0;padding:13px 0 0"><textarea id="composer-input" rows="1" placeholder="Type while you talk…" maxlength="1000"></textarea>' +
-    '<button class="send-btn" id="send-btn">➤</button></div>' +
-    '</div></div>';
-}
-function videoStageHtml(label) {
-  return '<div class="video-stage" id="video-stage"><video class="remote" id="remote-video" autoplay playsinline></video>' +
-    '<div class="video-empty" id="video-empty"><div><div style="font-size:54px">📹</div><p>' + esc(label) + '</p></div></div>' +
-    '<video class="local" id="local-video" autoplay playsinline muted></video></div>';
-}
-async function enableCamera() {
-  try {
-    stopVideoTracksOnly();
-    state.video.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: state.video.facing }, audio: true,
-    });
-    return true;
-  } catch (e) {
-    toast('⚠️ Camera/microphone permission was denied. Allow access in your browser to use video chat.');
-    return false;
-  }
-}
-function stopVideoTracksOnly() {
-  if (state.video.stream) { state.video.stream.getTracks().forEach(t => t.stop()); state.video.stream = null; }
-}
-function stopVideo() { teardownPeer(); stopVideoTracksOnly(); }
-function attachLocal() {
-  const lv = $('#local-video');
-  if (lv && state.video.stream) lv.srcObject = state.video.stream;
-}
-async function startPeer() {
-  attachLocal();
-  teardownPeer();
-  let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
-  try { iceServers = (await api('/api/ice')).iceServers; } catch (e) { /* default STUN */ }
-  const pc = new RTCPeerConnection({ iceServers });
-  state.video.pc = pc;
-  if (state.video.stream) state.video.stream.getTracks().forEach(t => pc.addTrack(t, state.video.stream));
-  pc.ontrack = e => {
-    const rv = $('#remote-video');
-    if (rv) { rv.srcObject = e.streams[0]; const empty = $('#video-empty'); if (empty) empty.classList.add('hidden'); }
-  };
-  pc.onicecandidate = e => {
-    if (e.candidate) state.socket.emit('signal', { type: 'ice', data: e.candidate });
-  };
-  pc.onconnectionstatechange = () => {
-    const el = $('#vc-status');
-    if (el) el.textContent = 'Connection: ' + pc.connectionState;
-    if (pc.connectionState === 'connected') startQualityMeter(pc);
-  };
-  if (state.video.offerer) {
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    state.socket.emit('signal', { type: 'offer', data: offer });
-  }
-}
-async function handleSignal(d) {
-  const pc = state.video.pc;
-  if (d.type === 'hangup') { teardownPeer(); return; }
-  if (!pc) return;
-  try {
-    if (d.type === 'offer') {
-      await pc.setRemoteDescription(new RTCSessionDescription(d.data));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      state.socket.emit('signal', { type: 'answer', data: answer });
-    } else if (d.type === 'answer') {
-      await pc.setRemoteDescription(new RTCSessionDescription(d.data));
-    } else if (d.type === 'ice') {
-      await pc.addIceCandidate(new RTCIceCandidate(d.data));
-    }
-  } catch (e) { console.warn('signal error', e); }
-}
-function teardownPeer() {
-  if (state.video.qualityTimer) { clearInterval(state.video.qualityTimer); state.video.qualityTimer = null; }
-  if (state.video.pc) { try { state.video.pc.close(); } catch (e) { /* closed */ } state.video.pc = null; }
-  const rv = $('#remote-video'); if (rv) rv.srcObject = null;
-}
-function startQualityMeter(pc) {
-  if (state.video.qualityTimer) clearInterval(state.video.qualityTimer);
-  state.video.qualityTimer = setInterval(async () => {
-    try {
-      const stats = await pc.getStats();
-      let rtt = null;
-      stats.forEach(r => { if (r.type === 'candidate-pair' && r.state === 'succeeded') rtt = r.currentRoundTripTime; });
-      const el = $('#vc-status');
-      if (el && rtt != null) {
-        const ms = Math.round(rtt * 1000);
-        el.textContent = 'Connection: connected · Network: ' + (ms < 120 ? 'Excellent 🟢' : ms < 300 ? 'Good 🟡' : 'Weak 🔴') + ' (' + ms + 'ms)';
-      }
-    } catch (e) { /* stats unavailable */ }
-  }, 3000);
-}
-function bindVideo() {
-  bindChatCommon('video');
-  attachLocal();
-  state.chat.msgs.forEach(m => appendMessage(m, m.mine));
-  const input = $('#composer-input');
-  if (input) {
-    const doSend = () => { const t = input.value.trim(); if (!t) return; input.value = ''; sendChat('text', t); };
-    $('#send-btn').addEventListener('click', doSend);
-    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
-  }
-  const mic = $('#vc-mic'), cam = $('#vc-cam');
-  if (mic) mic.addEventListener('click', () => {
-    const track = state.video.stream && state.video.stream.getAudioTracks()[0];
-    if (!track) return;
-    track.enabled = !track.enabled;
-    mic.textContent = track.enabled ? '🎤' : '🔇';
-    mic.classList.toggle('off', !track.enabled);
-  });
-  if (cam) cam.addEventListener('click', () => {
-    const track = state.video.stream && state.video.stream.getVideoTracks()[0];
-    if (!track) return;
-    track.enabled = !track.enabled;
-    cam.textContent = track.enabled ? '📹' : '🚫';
-    cam.classList.toggle('off', !track.enabled);
-  });
-  const sw = $('#vc-switch');
-  if (sw) sw.addEventListener('click', async () => {
-    state.video.facing = state.video.facing === 'user' ? 'environment' : 'user';
-    const old = state.video.stream;
-    const ok = await enableCamera();
-    if (!ok) { state.video.stream = old; return; }
-    attachLocal();
-    if (state.video.pc) {
-      const sender = state.video.pc.getSenders().find(s => s.track && s.track.kind === 'video');
-      const newTrack = state.video.stream.getVideoTracks()[0];
-      if (sender && newTrack) await sender.replaceTrack(newTrack);
-    }
-  });
-  const full = $('#vc-full');
-  if (full) full.addEventListener('click', () => {
-    const stage = $('#video-stage');
-    if (stage && stage.requestFullscreen) stage.requestFullscreen();
-  });
-  const next = $('#vc-next');
-  if (next) next.addEventListener('click', () => {
-    teardownPeer();
-    state.socket.emit('signal', { type: 'hangup' });
-    state.socket.emit('nextStranger');
-    state.chat.status = 'searching';
-    render();
-  });
-}
-
 /* ---------------- profile / Premium / settings ---------------- */
 function viewProfile() {
   const u = state.user;
@@ -1030,7 +849,7 @@ function viewPremium() {
     (tg ? 'Tap Buy Now Premium and you will be taken to our administrator on Telegram (@demosbro). Deal there and send your guest code below — Premium is activated on this device, no account needed.'
         : 'Premium is sold by our administrator on Telegram (@demosbro) — send your guest code below.') + '</p></div>' +
     '<div class="grid grid-2 mt">' +
-    '<div class="card"><h3>Free</h3><p>✅ Unlimited random text & video chat<br>✅ Unlimited connections & messages<br>✅ Basic stickers & emoji<br>✅ Friends inbox (mutual consent)<br>🔒 Stranger photos blurred / profiles locked<br>🔒 Cannot message specific users first</p></div>' +
+    '<div class="card"><h3>Free</h3><p>✅ Unlimited random text chat<br>✅ Unlimited connections & messages<br>✅ Basic stickers & emoji<br>✅ Friends inbox (mutual consent)<br>🔒 Stranger photos blurred / profiles locked<br>🔒 Cannot message specific users first</p></div>' +
     '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>👑 Premium</h3><p>✅ Everything in Free, still unlimited<br>✅ View clear photos & eligible profiles<br>✅ Message specific users first<br>✅ Priority matchmaking<br>✅ Exclusive stickers · Ad-free · Premium badge</p></div></div>' +
     (u && u.guestCode
       ? '<div class="card center mt"><h3>Your guest code</h3><p><code class="code" style="font-size:24px;letter-spacing:2px">' + esc(u.guestCode) + '</code></p>' +
@@ -1262,7 +1081,7 @@ function viewSafety() {
     '<h2>Golden rules</h2><ul><li>Never share your full name, address, phone number, school/workplace, or financial details.</li>' +
     '<li>Strangers may not be who they claim. Do not send money or gift cards to anyone you meet here.</li>' +
     '<li>Images you receive start blurred — only reveal what you are comfortable seeing.</li>' +
-    '<li>On video, check your background for personal details before you start.</li></ul>' +
+    '<li>Never move a chat to another app just because a stranger asks — scammers do this.</li></ul>' +
     '<h2>Report & block</h2><p>Tap 🚩 to report or 🚫 to block at any time during a chat. Blocked users can never match you again. ' +
     'Reports include a short conversation snapshot so moderators can act. Guests that break the rules are suspended or banned by device and IP.</p>' +
     '<h2>Zero tolerance</h2><p>Child safety violations, threats, harassment, hate, scams and non-consensual sexual content lead to immediate bans and, where required, reports to authorities.</p>' +
@@ -1497,7 +1316,6 @@ async function bindAdmin() {
         '<li>✈️ Settings tab: add your Telegram link so users can buy Premium codes.</li>' +
         '<li>🎟️ Premium Codes tab: generate codes (e.g. 30 days) and sell them via Telegram.</li>' +
         '<li>🗄️ Hosting: set DATABASE_URL (free Neon Postgres) so guests/Premium survive restarts. See README.md.</li>' +
-        '<li>📹 Video reliability: add TURN_URL / TURN_USERNAME / TURN_CREDENTIAL env vars (free tier at Metered.ca) — STUN alone fails on some networks.</li>' +
         '<li>🎞️ GIFs: add a free TENOR_API_KEY env var.</li>' +
         '<li>👑 Premium by guest code: buyers send their SX-XXXXXX code on Telegram; grant with SX-XXXXXX #VIP in your bot.</li>' +
         '<li>⚖️ Before public launch: check your country\'s age-assurance and privacy laws for 18+ chat platforms.</li></ul></div>';
@@ -1544,10 +1362,11 @@ function render() {
   if (['login', 'register', 'forgot', 'complete-profile', 'dashboard'].includes(r)) {
     location.hash = '#/'; r = 'home';
   }
+  if (r === 'video') { location.hash = '#/chat'; r = 'chat'; }
   renderChrome(r);
   const app = $('#app');
   pickerOpen = null;
-  const guestRoutes = ['chat', 'video', 'profile'];
+  const guestRoutes = ['chat', 'profile'];
   if ((guestRoutes.includes(r) || r.indexOf('inbox') === 0) && !state.user) {
     app.innerHTML = viewHome(); bindHome();
     toast('💬 No signup — pick who you are and tap Start chatting.');
@@ -1560,7 +1379,6 @@ function render() {
   switch (r) {
     case 'admin-login': app.innerHTML = viewAdminLogin(); bindAdminLogin(); break;
     case 'chat': app.innerHTML = viewChat(); bindChat(); break;
-    case 'video': app.innerHTML = viewVideo(); bindVideo(); break;
     case 'profile': app.innerHTML = viewProfile(); bindProfile(); break;
     case 'premium': case 'vip': app.innerHTML = viewPremium(); bindPremium(); break;
     case 'inbox': app.innerHTML = viewInbox(); bindInbox(); break;
@@ -1577,7 +1395,7 @@ function render() {
       } else { app.innerHTML = viewHome(); bindHome(); }
       break;
   }
-  if (r !== 'chat' && r !== 'video' && r.indexOf('inbox/') !== 0) window.scrollTo({ top: 0 });
+  if (r !== 'chat' && r.indexOf('inbox/') !== 0) window.scrollTo({ top: 0 });
   refreshStats();
 }
 window.addEventListener('hashchange', render);
