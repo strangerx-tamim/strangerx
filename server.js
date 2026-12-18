@@ -1,6 +1,6 @@
 'use strict';
 /* STRANGERX — Meet. Chat. Connect.
-   Single Node.js app: Express + Socket.IO + WebRTC signaling.
+   Single Node.js app: Express + Socket.IO realtime text chat.
    Storage: PostgreSQL when DATABASE_URL is set (Neon/Supabase free tier),
    otherwise a local JSON file (data/state.json) for testing only. */
 const express = require('express');
@@ -546,7 +546,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: IS_PROD ? '1h' : 0 }));
@@ -610,13 +610,9 @@ app.get('/api/stats', (req, res) => res.json({
   online: onlineCount(), guests: all('users').filter(u => u.guest).length,
   registered: all('users').length, activeChats: rooms.size,
 }));
-app.get('/api/ice', (req, res) => {
-  const iceServers = [{ urls: (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map(s => s.trim()).filter(Boolean) }];
-  if (process.env.TURN_URL) iceServers.push({
-    urls: process.env.TURN_URL, username: process.env.TURN_USERNAME || '', credential: process.env.TURN_CREDENTIAL || '',
-  });
-  res.json({ iceServers, turnConfigured: !!process.env.TURN_URL });
-});
+/* Video chat was removed (text-only). Old clients asking for ICE servers
+   get a clean rejection instead of signaling config. */
+app.get('/api/ice', (req, res) => res.status(410).json({ error: 'Video chat is not available on STRANGERX. Text chat only.' }));
 
 /* Guest mode (apadoto): public signup/login is REMOVED. Visitors chat as
    anonymous guests; identity persists on the device via a random guest
@@ -1393,12 +1389,12 @@ async function startRoom(a, b) {
     pair: genderPairKey(a.user, b.user),
     genders: [normalizeGender(a.user.gender), normalizeGender(b.user.gender)] });
   a.socket.emit('matched', {
-    roomId, mode: a.mode, offerer: true,
+    roomId, mode: a.mode,
     partner: partnerPayload(b.user, a.user, b.socket.data.alias),
     usage: { connections: usageFor(a.user._id).connections, limits: limitsFor(a.user) },
   });
   b.socket.emit('matched', {
-    roomId, mode: b.mode, offerer: false,
+    roomId, mode: b.mode,
     partner: partnerPayload(a.user, b.user, a.socket.data.alias),
     usage: { connections: usageFor(b.user._id).connections, limits: limitsFor(b.user) },
   });
@@ -1424,7 +1420,9 @@ io.on('connection', socket => {
 
   socket.on('findStranger', async (payload) => {
     try {
-      const mode = payload && payload.mode === 'video' ? 'video' : 'text';
+      if (payload && payload.mode === 'video')
+        return socket.emit('chatError', { message: 'Video chat is not available on STRANGERX. Text chat only.' });
+      const mode = 'text';
       const fresh0 = get('users', user._id) || user;
       if (payload && GENDER_VALUES.includes(clean(payload.gender, 30))) fresh0.gender = clean(payload.gender, 30);
       if (payload && clean(payload.country, 60)) fresh0.country = clean(payload.country, 60);
@@ -1533,12 +1531,9 @@ io.on('connection', socket => {
       id: clean(payload && payload.id, 40), emoji: clean(payload && payload.emoji, 8),
     });
   });
-  /* WebRTC signaling relay (offer / answer / ICE) */
-  socket.on('signal', (payload) => {
-    const partner = partnerSocket();
-    if (!partner || !payload) return;
-    if (!['offer', 'answer', 'ice', 'hangup'].includes(payload.type)) return;
-    partner.emit('signal', { type: payload.type, data: payload.data });
+  /* Video chat was removed: WebRTC signaling is rejected, never relayed. */
+  socket.on('signal', () => {
+    socket.emit('chatError', { message: 'Video chat is not available on STRANGERX. Text chat only.' });
   });
 
   socket.on('report', async (payload) => {
