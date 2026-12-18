@@ -1,5 +1,5 @@
 'use strict';
-/* STRANGERX — Meet. Chat. Connect.
+/* AnonChatBD — Meet. Chat. Connect.
    Single Node.js app: Express + Socket.IO realtime text chat.
    Storage: PostgreSQL when DATABASE_URL is set (Neon/Supabase free tier),
    otherwise a local JSON file (data/state.json) for testing only. */
@@ -37,7 +37,7 @@ async function storeInit() {
     await store.pool.query('CREATE TABLE IF NOT EXISTS sx_settings (id TEXT PRIMARY KEY, data JSONB NOT NULL)');
     const s = await store.pool.query("SELECT data FROM sx_settings WHERE id='main'");
     store.settings = s.rows[0] ? s.rows[0].data : null;
-    console.log('[STRANGERX] Connected to PostgreSQL.');
+    console.log('[AnonChatBD] Connected to PostgreSQL.');
   } else {
     const dir = path.join(__dirname, 'data');
     fs.mkdirSync(dir, { recursive: true });
@@ -49,7 +49,7 @@ async function storeInit() {
         store.settings = raw.settings || null;
       } catch (e) { console.error('state.json unreadable, starting fresh:', e.message); }
     }
-    console.log('[STRANGERX] No DATABASE_URL — using local data/state.json (testing only, data lost on most free hosts).');
+    console.log('[AnonChatBD] No DATABASE_URL — using local data/state.json (testing only, data lost on most free hosts).');
   }
   if (!store.settings) { store.settings = defaultSettings(); await saveSettings(); }
   store.settings = Object.assign(defaultSettings(), store.settings);
@@ -169,7 +169,7 @@ function cleanDeviceId(v) {
   const d = clean(v, 64).toLowerCase();
   return /^[a-f0-9]{16,64}$/.test(d) ? d : '';
 }
-const BANNED_MSG = 'You are banned from STRANGERX. This device/IP can no longer access the site.';
+const BANNED_MSG = 'You are banned from AnonChatBD. This device/IP can no longer access the site.';
 const displayId = u => (u && (u.guestCode || u.username)) || 'guest';
 function findBan(ip, deviceId, user) {
   return all('bans').find(b => b.active && (
@@ -372,7 +372,7 @@ async function revokePremiumByEmail(email, source) {
   emitToUser(target._id, 'premiumUpdated', { vip: false, vipUntil: null });
   return target;
 }
-const TG_HELP = '🛡️ STRANGERX Admin Bot (guest mode — no signup)\n' +
+const TG_HELP = '🛡️ AnonChatBD Admin Bot (guest mode — no signup)\n' +
   '👑 Premium by guest code (user sees it on their Premium page):\n' +
   'SX-XXXXXX #VIP — grant Premium 30 days\n' +
   'SX-XXXXXX #Premium 90 — grant Premium for 90 days\n' +
@@ -384,7 +384,7 @@ const TG_HELP = '🛡️ STRANGERX Admin Bot (guest mode — no signup)\n' +
   '/reports — open reports\n/help — this menu';
 async function handleTelegramCommand(text, chatId) {
   if (!TG_ADMIN) {
-    return '👋 STRANGERX admin bot is not claimed yet.\nYour chat ID is: ' + chatId +
+    return '👋 AnonChatBD admin bot is not claimed yet.\nYour chat ID is: ' + chatId +
       '\nSet TELEGRAM_ADMIN_CHAT_ID=' + chatId + ' in Render → Environment, then redeploy. Only this chat will receive alerts and run commands.';
   }
   if (String(chatId) !== String(TG_ADMIN)) return null; // never accept other chats
@@ -393,7 +393,7 @@ async function handleTelegramCommand(text, chatId) {
   if (parsed.cmd === 'start' || parsed.cmd === 'help') return TG_HELP;
   if (parsed.cmd === 'grantPremium') {
     const r = await grantPremiumByEmail(parsed.email, parsed.days, 'telegram');
-    if (!r) return '❌ No guest found with code ' + parsed.email + '. Ask them to open STRANGERX → Premium and send you their guest code (SX-XXXXXX), then send the hashtag again.';
+    if (!r) return '❌ No guest found with code ' + parsed.email + '. Ask them to open AnonChatBD → Premium and send you their guest code (SX-XXXXXX), then send the hashtag again.';
     return '👑 Premium GRANTED\nGuest: ' + displayId(r.user) +
       '\nAdded: ' + r.days + ' days\nPremium until: ' + tgTime(r.user.vipUntil) +
       '\nRemove anytime with: ' + displayId(r.user) + ' #notVIP';
@@ -407,7 +407,7 @@ async function handleTelegramCommand(text, chatId) {
   if (parsed.cmd === 'online') return '🟢 Online now: ' + onlineCount() + '\nActive chats: ' + rooms.size;
   if (parsed.cmd === 'stats') {
     const users = all('users');
-    return '📊 STRANGERX stats\nGuests: ' + users.filter(u => u.guest).length + '\nOnline: ' + onlineCount() +
+    return '📊 AnonChatBD stats\nGuests: ' + users.filter(u => u.guest).length + '\nOnline: ' + onlineCount() +
       '\nActive chats: ' + rooms.size + '\nPremium: ' + users.filter(isVip).length +
       '\nBanned accounts: ' + users.filter(u => u.status === 'banned').length +
       '\nActive bans (IP/device/account): ' + all('bans').filter(b => b.active).length +
@@ -470,7 +470,7 @@ async function tgPollOnce() {
 function startTelegram() {
   if (!TG_TOKEN || tgPolling) return;
   tgPolling = true;
-  console.log('[STRANGERX] Telegram admin bot polling' + (TG_ADMIN ? ' (admin chat locked).' : ' (unclaimed — /start returns chat ID).'));
+  console.log('[AnonChatBD] Telegram admin bot polling' + (TG_ADMIN ? ' (admin chat locked).' : ' (unclaimed — /start returns chat ID).'));
   (async () => {
     while (tgPolling) {
       try { await tgPollOnce(); }
@@ -592,7 +592,7 @@ function requireAuth(req, res, next) {
   if (u.role !== 'admin' && findBan(reqIp(req), '', u)) return res.status(403).json({ error: BANNED_MSG });
   if (u.status === 'suspended') return res.status(403).json({ error: 'You are suspended. Contact the administrator.' });
   if (store.settings.maintenance && u.role !== 'admin')
-    return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
+    return res.status(503).json({ error: 'AnonChatBD is under maintenance. Please come back soon.' });
   req.user = u; next();
 }
 function requireAdmin(req, res, next) {
@@ -604,7 +604,7 @@ function requireAdmin(req, res, next) {
 const findByEmail = email => all('users').find(u => u.email === email) || null;
 const findByUsername = name => all('users').find(u => u.username.toLowerCase() === String(name).toLowerCase()) || null;
 
-app.get('/api/health', (req, res) => res.json({ ok: true, app: 'STRANGERX', time: new Date().toISOString() }));
+app.get('/api/health', (req, res) => res.json({ ok: true, app: 'AnonChatBD', time: new Date().toISOString() }));
 app.get('/api/config', (req, res) => res.json({
   telegramUrl: store.settings.telegramUrl || 'https://t.me/demosbro', guestMode: true, announcement: store.settings.announcement,
   maintenance: store.settings.maintenance,
@@ -619,7 +619,7 @@ app.get('/api/stats', (req, res) => res.json({
 }));
 /* Video chat was removed (text-only). Old clients asking for ICE servers
    get a clean rejection instead of signaling config. */
-app.get('/api/ice', (req, res) => res.status(410).json({ error: 'Video chat is not available on STRANGERX. Text chat only.' }));
+app.get('/api/ice', (req, res) => res.status(410).json({ error: 'Video chat is not available on AnonChatBD. Text chat only.' }));
 
 /* Guest mode (apadoto): public signup/login is REMOVED. Visitors chat as
    anonymous guests; identity persists on the device via a random guest
@@ -638,7 +638,7 @@ function makeGuestCode() {
   return 'SX-' + crypto.randomBytes(3).toString('hex').toUpperCase();
 }
 app.post('/api/register', (req, res) => {
-  res.status(410).json({ error: 'Signup is disabled. STRANGERX is guest-only for now — no signup, just talk.' });
+  res.status(410).json({ error: 'Signup is disabled. AnonChatBD is guest-only for now — no signup, just talk.' });
 });
 app.post('/api/guest/start', async (req, res) => {
   try {
@@ -649,7 +649,7 @@ app.post('/api/guest/start', async (req, res) => {
     const ip = reqIp(req), device = cleanDeviceId(b.deviceId);
     if (findBan(ip, device, null)) return res.status(403).json({ error: BANNED_MSG });
     if (store.settings.maintenance)
-      return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
+      return res.status(503).json({ error: 'AnonChatBD is under maintenance. Please come back soon.' });
     /* Gender/looking-for inputs were removed; ignore them from old clients
        and keep the legacy columns at neutral defaults. */
     const gender = 'Prefer not to say';
@@ -745,14 +745,14 @@ app.post('/api/login', async (req, res) => {
     return res.status(429).json({ error: 'Too many login attempts. Wait 15 minutes.' });
   const user = findByEmail(id) || findByUsername(id);
   if (!user || user.role !== 'admin')
-    return res.status(403).json({ error: 'Public login is disabled — STRANGERX is guest-only. This login is for the admin only.' });
+    return res.status(403).json({ error: 'Public login is disabled — AnonChatBD is guest-only. This login is for the admin only.' });
   if (!verifySecret(String(b.password || ''), user.passwordSalt, user.passwordHash))
     return res.status(401).json({ error: 'Wrong email/username or password.' });
   if (user.status === 'banned' || (user.role !== 'admin' && findBan(loginIp, loginDevice, user)))
     return res.status(403).json({ error: BANNED_MSG });
   if (user.status === 'suspended') return res.status(403).json({ error: 'This account is suspended.' });
   if (store.settings.maintenance && user.role !== 'admin')
-    return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
+    return res.status(503).json({ error: 'AnonChatBD is under maintenance. Please come back soon.' });
   await recordAccess(user, loginIp, loginDevice);
   await createSession(res, user);
   tgAlert('🔑 ADMIN LOGIN\n@' + user.username + '\nIP: ' + (loginIp || '—') + '\nTime: ' + tgTime());
@@ -860,7 +860,7 @@ app.post(['/api/premium/redeem', '/api/vip/redeem'], requireAuth, async (req, re
   audit(u, 'premium-redeem', code.code + ' +' + code.durationDays + 'd');
   tgAlert('👑 Premium REDEEMED\n@' + u.username + '\nCode: ' + code.code + ' (+' + code.durationDays + ' days)\nPremium until: ' + tgTime(u.vipUntil));
   emitToUser(u._id, 'premiumUpdated', { vip: true, vipUntil: u.vipUntil });
-  res.json({ ok: true, user: selfProfile(u), message: `Premium activated for ${code.durationDays} days. Enjoy STRANGERX Premium!` });
+  res.json({ ok: true, user: selfProfile(u), message: `Premium activated for ${code.durationDays} days. Enjoy AnonChatBD Premium!` });
 });
 
 /* ---------------- Premium direct inbox (DM) ----------------
@@ -1392,7 +1392,7 @@ io.on('connection', socket => {
   socket.on('findStranger', async (payload) => {
     try {
       if (payload && payload.mode === 'video')
-        return socket.emit('chatError', { message: 'Video chat is not available on STRANGERX. Text chat only.' });
+        return socket.emit('chatError', { message: 'Video chat is not available on AnonChatBD. Text chat only.' });
       const mode = 'text';
       const fresh0 = get('users', user._id) || user;
       if (payload && clean(payload.country, 60)) fresh0.country = clean(payload.country, 60);
@@ -1503,7 +1503,7 @@ io.on('connection', socket => {
   });
   /* Video chat was removed: WebRTC signaling is rejected, never relayed. */
   socket.on('signal', () => {
-    socket.emit('chatError', { message: 'Video chat is not available on STRANGERX. Text chat only.' });
+    socket.emit('chatError', { message: 'Video chat is not available on AnonChatBD. Text chat only.' });
   });
 
   socket.on('report', async (payload) => {
@@ -1586,8 +1586,8 @@ setInterval(async () => {
 if (require.main === module) {
   storeInit().then(() => {
     server.listen(PORT, () => {
-      console.log(`[STRANGERX] Live on port ${PORT}${APP_URL ? ' — ' + APP_URL : ''}`);
-      console.log('[STRANGERX] Guest mode: no signup. Admin via #/admin-login (claim with ADMIN_SETUP_CODE if no admin yet).');
+      console.log(`[AnonChatBD] Live on port ${PORT}${APP_URL ? ' — ' + APP_URL : ''}`);
+      console.log('[AnonChatBD] Guest mode: no signup. Admin via #/admin-login (claim with ADMIN_SETUP_CODE if no admin yet).');
       startTelegram();
     });
   }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
