@@ -8,9 +8,9 @@ Premium guests, mutual-consent friends inbox, report/block moderation, and a ful
 
 ## 👤 Guest mode (current, "apadoto")
 
-- **No public signup/login.** Homepage: pick *I am* + *Looking for* + *Only Bangladesh /
-  Worldwide*, confirm 18+, tap **Start chatting**. No email, password, profile picture or
-  country completion blocks chat.
+- **No public signup/login.** Homepage: pick *Only Bangladesh / Worldwide* + your
+  country, confirm 18+, tap **Start chatting**. No email, password, gender question,
+  profile picture or profile completion blocks chat.
 - **Guest identity persists on the device:** a random guest token in `localStorage` plus the
   session cookie. Premium status, bans, abuse flags and friends survive reloads on the same
   browser. **Clearing browser data = a new guest** (new guest code, Premium/friends lost) —
@@ -113,7 +113,7 @@ real environment variables, so either export them or run:
 `DATABASE_URL=postgresql://... npm start`
 
 **Test the full flow:** open the site in one browser and a private/incognito window →
-both pick gender/looking-for, confirm 18+, tap **Start chatting** → you are matched as
+both confirm 18+ and tap **Start chatting** → you are matched as
 guests. Claim admin via `ADMIN_SETUP_CODE` + `#/admin-login`, generate a Premium code in
 Admin, and redeem it as a guest.
 
@@ -124,14 +124,11 @@ Admin, and redeem it as a guest.
 - **Guest auth:** anonymous guest token (hashed server-side) + HttpOnly session cookie,
   18+ confirmation, rate limiting. Public registration is rejected by the server; the only
   password login is the discreet admin login (scrypt-hashed, recovery code).
-- **Matchmaking:** realtime queue, **Looking for** (Female/Male/Anyone, default
-  opposite gender) with opposite-gender-weighted matching — males looking for
-  females (and vice versa) are matched first, waiting a few seconds for a
-  preferred partner before falling back to anyone available, so most matches
-  follow the preference depending on who is online (no fake profiles, no
-  guaranteed ratio). Country/language/interest preferences, Premium
-  priority within tiers, never self-match, blocks respected both ways, duplicate/abandoned
-  sessions cleaned up.
+- **Matchmaking:** realtime queue, instant first-available matching — no gender
+  or looking-for questions. *Only Bangladesh / Worldwide* scope is respected both
+  ways; shared country/language/interests and Premium priority break ties,
+  longest-waiting first among equals. Never self-match, blocks/bans respected,
+  duplicate/abandoned sessions cleaned up, no fake profiles.
 - **Chat:** typing indicator, delivered/seen, timestamps, emoji picker, sticker
   packs (Funny/Love/Reactions/Memes/Animals/Gaming/Animated + Premium-only),
   GIF search (Tenor, optional), image sharing (blurred until tapped),
@@ -153,9 +150,8 @@ Admin, and redeem it as a guest.
   Identity (guest code) is revealed only via Premium profile viewing
   (privacy-allowed fields) and the Friends inbox after mutual consent.
   Free partners' API payloads contain the alias only.
-- **Admin:** live stats (real counts only, incl. matches today by gender pair
-  and opposite-gender %), opposite-gender matching toggle/target %/wait
-  seconds in Settings, Premium code management, user
+- **Admin:** live stats (real counts only, incl. matches today),
+  Premium code management, user
   suspend/ban/role/Premium grant, reports queue with conversation snapshots,
   Telegram link, chat-limit fields (0 = unlimited), announcement, maintenance mode, contact inbox, audit log.
 - **Safety:** 18+ gate, report/block, anti-spam rate limits, image type/size
@@ -179,7 +175,7 @@ service as you grow. This code is a strong starting point, not legal advice.
 
 Get instant Telegram alerts and ban abusers from your phone:
 
-- **Alerts:** every new guest (guest code, gender/looking-for, country, IP), admin
+- **Alerts:** every new guest (guest code, country, IP), admin
   logins, reports filed (with conversation snapshot), flagged abusive/harassing
   messages, Premium code redemptions, and ban/unban actions.
 - **Abuse filter:** chat messages are scanned server-side for English + Bangla
