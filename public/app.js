@@ -1,5 +1,5 @@
 'use strict';
-/* STRANGERX frontend — hash-routed SPA, Socket.IO realtime text chat. */
+/* AnonChatBD frontend — hash-routed SPA, Socket.IO realtime text chat. */
 const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -44,8 +44,8 @@ function deviceId() {
     const ctx = c.getContext('2d');
     ctx.textBaseline = 'top'; ctx.font = '15px Arial';
     ctx.fillStyle = '#f60'; ctx.fillRect(10, 10, 90, 22);
-    ctx.fillStyle = '#069'; ctx.fillText('STRANGERX-🛡️', 12, 12);
-    ctx.fillStyle = 'rgba(102,204,0,.7)'; ctx.fillText('STRANGERX-🛡️', 14, 14);
+    ctx.fillStyle = '#069'; ctx.fillText('AnonChatBD-🛡️', 12, 12);
+    ctx.fillStyle = 'rgba(102,204,0,.7)'; ctx.fillText('AnonChatBD-🛡️', 14, 14);
     const raw = [c.toDataURL(), navigator.userAgent, navigator.language,
       screen.width + 'x' + screen.height + 'x' + screen.colorDepth,
       Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -120,7 +120,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">🛡️ Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '⚙️ Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><span class="x">X</span><span>STRANGERX<small>MEET · CHAT · CONNECT</small></span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><span class="x">A</span><span>AnonChatBD<small>MEET · CHAT · CONNECT</small></span></a>' +
     '<span class="online-pill" title="Real connected people right now"><span class="dot"></span><span id="online-count">' + state.online + '</span> online</span>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
@@ -178,7 +178,7 @@ function connectSocket() {
     state.chat.msgs.push(Object.assign({}, msg, { mine: false }));
     beep();
     if (ui.notifications && document.hidden && Notification.permission === 'granted')
-      new Notification('STRANGERX', { body: 'New message from your stranger' });
+      new Notification('AnonChatBD', { body: 'New message from your stranger' });
     socket.emit('seen', { id: msg.id });
     appendMessage(msg, false);
   });
@@ -262,7 +262,7 @@ function findStranger(prefs) {
 function footerHtml() {
   return '<footer class="site"><div><a href="#/terms">Terms of Service</a><a href="#/privacy">Privacy Policy</a>' +
     '<a href="#/safety">Safety Center</a><a href="#/contact">Contact</a></div>' +
-    '<p style="margin-top:14px">© ' + new Date().getFullYear() + ' STRANGERX · No signup. Just talk. · 18+ only · <a href="#/admin-login">Admin</a></p></footer>';
+    '<p style="margin-top:14px">© ' + new Date().getFullYear() + ' AnonChatBD · No signup. Just talk. · 18+ only · <a href="#/admin-login">Admin</a></p></footer>';
 }
 /* Guest identity: random token + prefs in localStorage. Premium, bans and
    friends persist on this browser; clearing browser data = a new guest. */
@@ -339,7 +339,7 @@ function viewHome() {
     feature('🤝', 'Friends', 'Great chat? Both sides agree and you can talk again later in your Friends inbox.') +
     feature('🛡️', 'Safety First', 'Report and block in one tap, abuse filtering, and bans that stick to device and IP.') +
     '</div>' +
-    '<div class="premium-banner"><div style="font-size:52px">👑</div><h2>STRANGERX Premium</h2>' +
+    '<div class="premium-banner"><div style="font-size:52px">👑</div><h2>AnonChatBD Premium</h2>' +
     '<p>Chat is unlimited for everyone, free or Premium. Premium adds clear profile viewing, priority matchmaking, exclusive stickers and a Premium badge.</p>' +
     '<a class="btn btn-gold" href="#/premium">Buy Now Premium</a></div>' +
     '<h2 class="section-title">Private by design</h2><p class="section-sub">Random chats are not stored permanently. ' +
@@ -878,7 +878,7 @@ function bindSettings() {
   });
   $('#delete-form').addEventListener('submit', async e => {
     e.preventDefault();
-    if (!confirm('Really delete your STRANGERX guest identity forever?')) return;
+    if (!confirm('Really delete your AnonChatBD guest identity forever?')) return;
     const f = new FormData(e.target);
     try {
       await api('/api/account', { method: 'DELETE', body: JSON.stringify({ password: f.get('password') || '' }) });
@@ -1041,7 +1041,7 @@ async function bindDmThread(username) {
 /* ---------------- legal / safety / contact ---------------- */
 function viewSafety() {
   return '<div class="prose"><h1>🛡️ Safety Center</h1>' +
-    '<p>STRANGERX is for adults only (18+). Random chat is fun when everyone behaves — here is how to stay safe.</p>' +
+    '<p>AnonChatBD is for adults only (18+). Random chat is fun when everyone behaves — here is how to stay safe.</p>' +
     '<h2>Golden rules</h2><ul><li>Never share your full name, address, phone number, school/workplace, or financial details.</li>' +
     '<li>Strangers may not be who they claim. Do not send money or gift cards to anyone you meet here.</li>' +
     '<li>Images you receive start blurred — only reveal what you are comfortable seeing.</li>' +
@@ -1066,11 +1066,11 @@ function viewPrivacy() {
     'Free partners see a blurred placeholder, never your clear photo.</p>' +
     '<h2>Cookies & local storage</h2><p>One essential session cookie plus a random guest token in your browser keep your guest identity, Premium and friends on this device. Clearing browser data creates a new guest. No advertising trackers.</p>' +
     '<h2>Your rights</h2><p>Edit your guest settings anytime, or delete your guest identity permanently in Settings. For other requests, <a href="#/contact" style="color:var(--blue)">contact us</a>.</p>' +
-    '<h2>Age</h2><p>STRANGERX is strictly 18+. Guests found to be minors are banned.</p></div>' + footerHtml();
+    '<h2>Age</h2><p>AnonChatBD is strictly 18+. Guests found to be minors are banned.</p></div>' + footerHtml();
 }
 function viewTerms() {
   return '<div class="prose"><h1>Terms of Service</h1><p>Last updated: ' + fmtDate(Date.now()) + '</p>' +
-    '<h2>Eligibility</h2><p>You must be 18 or older to use STRANGERX.</p>' +
+    '<h2>Eligibility</h2><p>You must be 18 or older to use AnonChatBD.</p>' +
     '<h2>Acceptable use</h2><ul><li>No harassment, hate, threats, or sexual content involving minors — ever.</li>' +
     '<li>No spam, scams, advertising, or bots.</li><li>No recording other users without consent.</li>' +
     '<li>Do not attempt to bypass bans or Premium controls.</li></ul>' +
@@ -1106,7 +1106,7 @@ function viewAdmin() {
   const tabs = [['stats', '📊 Dashboard'], ['codes', '🎟️ Premium Codes'], ['users', '👥 Users'], ['bans', '⛔ Bans'], ['reports', '🚩 Reports'],
     ['settings', '⚙️ Settings'], ['contact', '📬 Contact'], ['audit', '📜 Audit log'], ['setup', '🚀 Setup guide']];
   return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">🛡️ Admin Dashboard</h1>' +
-    '<p class="muted mb">Full control of STRANGERX. Every action is written to the audit log.</p>' +
+    '<p class="muted mb">Full control of AnonChatBD. Every action is written to the audit log.</p>' +
     '<div class="tabs">' + tabs.map(t =>
       '<button class="tab' + (adminTab === t[0] ? ' active' : '') + '" data-admintab="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>' +
     '<div id="admin-body"><p class="muted">Loading…</p></div>';
