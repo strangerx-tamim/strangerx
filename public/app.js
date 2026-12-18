@@ -5,7 +5,7 @@ const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const state = {
   user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 0, vipDailyConnections: 0 },
-  socket: null, online: 0,
+  socket: null,
   chat: { status: 'idle', partner: null, roomId: null, msgs: [], typing: false, prefs: null },
   inbox: { conversations: [], unread: 0, threadUser: null, messages: [], canSend: false, blocked: false, typing: false },
 };
@@ -121,7 +121,6 @@ function renderChrome(route) {
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '⚙️ Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
   $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><span class="x">A</span><span>AnonChatBD<small>MEET · CHAT · CONNECT</small></span></a>' +
-    '<span class="online-pill" title="Real connected people right now"><span class="dot"></span><span id="online-count">' + state.online + '</span> online</span>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -143,22 +142,11 @@ function renderChrome(route) {
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>👑</span>Premium</a>';
 }
 
-async function refreshStats() {
-  try {
-    const s = await api('/api/stats');
-    state.online = s.online;
-    const el = $('#online-count'); if (el) el.textContent = s.online;
-    const hero = $('#hero-online'); if (hero) hero.textContent = s.online;
-  } catch (e) { /* offline */ }
-}
-setInterval(refreshStats, 20000);
-
 function connectSocket() {
   if (state.socket && state.socket.connected) return;
   if (!state.user) return;
   const socket = io({ transports: ['websocket', 'polling'], auth: { deviceId: deviceId() } });
   state.socket = socket;
-  socket.on('presence', d => { state.online = d.online; const el = $('#online-count'); if (el) el.textContent = d.online; });
   socket.on('searching', () => { state.chat.status = 'searching'; if (isChatRoute()) render(); });
   socket.on('searchCancelled', () => { state.chat.status = 'idle'; if (isChatRoute()) render(); });
   socket.on('matched', d => {
@@ -328,7 +316,6 @@ function bindHome() {
 function viewHome() {
   return '<section class="hero"><h1>Talk to one random stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Instant random text chat. Unlimited for everyone. 18+ only.</p>' +
-    '<p class="mt"><span class="online-pill"><span class="dot"></span><span id="hero-online">' + state.online + '</span>&nbsp;people online now</span></p>' +
     '<span class="age-badge">🔞 18+ ONLY</span></section>' +
     guestFormHtml() +
     '<div class="grid grid-3">' +
@@ -447,7 +434,7 @@ function readPrefs() {
 function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
     '💬</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
-    '<p class="muted mt">' + state.online + ' people online right now. Hang tight — good conversations are worth a few seconds.</p>' +
+    '<p class="muted mt">Finding someone for you… Hang tight — good conversations are worth a few seconds.</p>' +
     '<p class="mt"><button class="btn btn-ghost" id="cancel-search">Cancel</button></p></div>';
 }
 function leftHtml() {
@@ -1356,7 +1343,6 @@ function render() {
       break;
   }
   if (r !== 'chat' && r.indexOf('inbox/') !== 0) window.scrollTo({ top: 0 });
-  refreshStats();
 }
 window.addEventListener('hashchange', render);
 
