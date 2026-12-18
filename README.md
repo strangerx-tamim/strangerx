@@ -1,10 +1,12 @@
-# STRANGERX — Meet. Chat. Connect. 👑
+# AnonChatBD — Meet. Chat. Connect. 👑
 
 A complete random stranger chat platform: **guest-only — no signup, just talk.**
 One-tap random **text** matchmaking (text-only — no video), optional guest photo/privacy
 settings, **Premium activation codes** you sell via Telegram, unlimited chat for free and
 Premium guests, mutual-consent friends inbox, report/block moderation, and a full **admin dashboard**.
 18+ only.
+
+> Rebranded from STRANGERX to **AnonChatBD** (2026-12-19). Internal identifiers intentionally unchanged so existing guests/Premium keep working: guest codes stay `SX-XXXXXX`, DB tables stay `sx_*`, localStorage keys and the session cookie keep their names, and the existing GitHub repo / Render service keep their `strangerx` names.
 
 ## 👤 Guest mode (current, "apadoto")
 
@@ -40,26 +42,26 @@ One single app — no build step. Runs on free hosting.
 You need two free accounts (both sign up with GitHub/Google, no card):
 
 ### Step 1 — Free database (Neon)
-1. Go to **neon.tech** → sign up → **Create project** (name: `strangerx`).
+1. Go to **neon.tech** → sign up → **Create project** (name: `anonchatbd`).
 2. On the project dashboard, copy the **connection string**. It looks like:
    `postgresql://user:password@ep-xxxx.aws.neon.tech/neondb?sslmode=require`
 3. Keep it for Step 3. (Tables are created automatically on first boot.)
 
 ### Step 2 — Put the code on GitHub
-1. Go to **github.com** → **New repository** → name it `strangerx` → Create.
+1. Go to **github.com** → **New repository** → name it `anonchatbd` → Create.
 2. Upload this whole folder's contents (GitHub → **uploading an existing file** →
    drag everything in), or with git:
    ```bash
-   git init && git add . && git commit -m "STRANGERX"
+   git init && git add . && git commit -m "AnonChatBD"
    git branch -M main
-   git remote add origin https://github.com/YOUR-USERNAME/strangerx.git
+   git remote add origin https://github.com/YOUR-USERNAME/anonchatbd.git
    git push -u origin main
    ```
    ⚠️ Never upload a real `.env` file or the `data/` folder.
 
 ### Step 3 — Free web hosting (Render)
 1. Go to **render.com** → sign up with GitHub.
-2. **New + → Web Service** → connect your `strangerx` repository.
+2. **New + → Web Service** → connect your `anonchatbd` repository.
 3. Settings: **Runtime** Node · **Build command** `npm install` ·
    **Start command** `npm start` · **Instance type** Free.
    (Or choose **New + → Blueprint** — the included `render.yaml` fills this in.)
@@ -68,7 +70,7 @@ You need two free accounts (both sign up with GitHub/Google, no card):
    |---|---|
    | `DATABASE_URL` | the Neon connection string from Step 1 |
    | `SESSION_SECRET` | any long random text (40+ characters) |
-   | `APP_URL` | your Render URL, e.g. `https://strangerx.onrender.com` |
+   | `APP_URL` | your Render URL, e.g. `https://anonchatbd.onrender.com` |
 5. Click **Create Web Service**. First deploy takes a few minutes.
 6. Open your URL — visitors chat as guests immediately. To become admin, set `ADMIN_SETUP_CODE` in Render Environment, open `#/admin-login`, and claim admin once (see Guest mode above). 👑
 
@@ -87,7 +89,7 @@ You need two free accounts (both sign up with GitHub/Google, no card):
 - GIF search needs a free **Tenor API key** (`TENOR_API_KEY`).
 - Guests have no email/password at all. Only the admin account has a password
   (recovery code shown at admin claim).
-- A custom domain (e.g. `strangerx.com`) can be added in Render → Settings →
+- A custom domain (e.g. `anonchatbd.com`) can be added in Render → Settings →
   Custom Domains once you buy one.
 
 ### Alternatives
