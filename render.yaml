@@ -1,4 +1,4 @@
-# Render Blueprint — STRANGERX free web service.
+# Render Blueprint — AnonChatBD free web service.
 # In Render: New + > Blueprint > connect your GitHub repo containing this folder.
 # Then set DATABASE_URL (from Neon) and SESSION_SECRET in the service's Environment tab.
 services:
