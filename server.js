@@ -68,7 +68,6 @@ function defaultSettings() {
     freeDailyConnections: 0, vipDailyConnections: 0,
     freeDailyMessages: 0, vipDailyMessages: 0, /* 0 = unlimited chat for everyone */
     abuseFlagThreshold: 3, telegramOffset: 0,
-    oppositeGenderMatching: true, oppositeGenderTargetPct: 75, preferredWaitSeconds: 10,
   };
 }
 let fileSaveTimer = null;
@@ -123,8 +122,8 @@ function verifySecret(secret, salt, hash) {
 }
 const isVip = u => !!(u && u.vipUntil && u.vipUntil > now());
 const hasPremium = u => !!(u && (isVip(u) || u.role === 'admin')); /* admins get Premium features */
-/* Gender + Looking-for. Categories are only for matchmaking preference;
-   display values stay as the user chose them. */
+/* Legacy gender columns stay in stored user records for DB compatibility,
+   but there is no gender / looking-for input or matching anymore. */
 const GENDER_VALUES = ['Male', 'Female', 'Other', 'Prefer not to say'];
 function normalizeGender(v) {
   const g = clean(v, 30).toLowerCase();
@@ -133,11 +132,10 @@ function normalizeGender(v) {
   if (!g || g.includes('prefer not')) return 'unknown';
   return 'other';
 }
-function normalizeLookingFor(v, ownGender) {
-  const x = clean(v, 30).toLowerCase();
-  if (x === 'female' || x === 'male' || x === 'anyone') return x;
-  const own = normalizeGender(ownGender);
-  return own === 'male' ? 'female' : own === 'female' ? 'male' : 'anyone';
+function normalizeLookingFor() {
+  /* No looking-for preference anymore — everyone matches first-available.
+     Kept (and always 'anyone') so old clients/records don't break. */
+  return 'anyone';
 }
 function missingProfileFields(user) {
   /* Guest mode: nothing is mandatory — no profile picture, country or
@@ -436,7 +434,7 @@ async function handleTelegramCommand(text, chatId) {
   if (parsed.cmd === 'user') {
     const flags24 = all('flags').filter(f => f.userId === target._id && f.at > now() - 24 * 3600 * 1000).length;
     return '👤 ' + displayId(target) + '\nCountry: ' + (target.country || '—') +
-      '\nGender: ' + (target.gender || '—') + '\nRole: ' + target.role + ' · Status: ' + target.status +
+      '\nRole: ' + target.role + ' · Status: ' + target.status +
       '\nPremium: ' + (isVip(target) ? 'until ' + tgTime(target.vipUntil) : 'no') +
       '\nJoined: ' + tgTime(target.createdAt) + '\nLast IP: ' + (target.lastIp || '—') +
       '\nKnown IPs: ' + (target.knownIps || []).length + ' · Devices: ' + (target.devices || []).length +
@@ -518,7 +516,6 @@ function publicProfile(user, viewer) {
     if (self || p.country !== false) out.country = user.country || '';
     if (self || p.interests !== false) out.interests = user.interests || [];
     if (self || p.age === true) out.age = user.age;
-    if (self || p.gender === true) out.gender = user.gender || '';
   } else {
     out.avatar = ''; out.bio = ''; out.country = ''; out.interests = [];
   }
@@ -529,8 +526,7 @@ function selfProfile(user) {
   const usage = usageFor(user._id);
   return Object.assign(u, {
     email: user.email || '', guest: !!user.guest, guestCode: user.guestCode || user.username,
-    age: user.age, gender: user.gender || '',
-    lookingFor: normalizeLookingFor(user.lookingFor, user.gender), privacy: user.privacy || {},
+    age: user.age, privacy: user.privacy || {},
     profileComplete: profileComplete(user), missingProfileFields: missingProfileFields(user),
     vipUntil: user.vipUntil || null, status: user.status,
     usage: { connections: usage.connections, messages: usage.messages },
@@ -602,9 +598,6 @@ app.get('/api/config', (req, res) => res.json({
   vipDailyConnections: store.settings.vipDailyConnections,
   premiumDailyConnections: store.settings.vipDailyConnections,
   gifEnabled: !!process.env.TENOR_API_KEY,
-  oppositeGenderMatching: store.settings.oppositeGenderMatching !== false,
-  oppositeGenderTargetPct: store.settings.oppositeGenderTargetPct,
-  preferredWaitSeconds: store.settings.preferredWaitSeconds,
 }));
 app.get('/api/stats', (req, res) => res.json({
   online: onlineCount(), guests: all('users').filter(u => u.guest).length,
@@ -643,8 +636,10 @@ app.post('/api/guest/start', async (req, res) => {
     if (findBan(ip, device, null)) return res.status(403).json({ error: BANNED_MSG });
     if (store.settings.maintenance)
       return res.status(503).json({ error: 'STRANGERX is under maintenance. Please come back soon.' });
-    const gender = GENDER_VALUES.includes(clean(b.gender, 30)) ? clean(b.gender, 30) : 'Prefer not to say';
-    const lookingFor = normalizeLookingFor(b.lookingFor, gender);
+    /* Gender/looking-for inputs were removed; ignore them from old clients
+       and keep the legacy columns at neutral defaults. */
+    const gender = 'Prefer not to say';
+    const lookingFor = 'anyone';
     const country = clean(b.country, 60) || 'Bangladesh';
     let token = clean(b.guestToken, 80);
     if (!/^[a-f0-9]{32,80}$/i.test(token)) token = crypto.randomBytes(24).toString('hex');
@@ -675,7 +670,7 @@ app.post('/api/guest/start', async (req, res) => {
     await put('users', user);
     await createSession(res, user);
     audit(user, 'guest-start', code);
-    tgAlert('👋 NEW GUEST ' + code + '\nGender: ' + gender + ' · Looking for: ' + lookingFor +
+    tgAlert('👋 NEW GUEST ' + code +
       '\nCountry: ' + country + '\nIP: ' + (ip || '—') + '\nTime: ' + tgTime() +
       '\nBan with: #ban ' + code);
     res.json({ user: selfProfile(user), guestToken: token, guestCode: code, resumed: false });
@@ -787,13 +782,7 @@ app.put('/api/profile', requireAuth, async (req, res) => {
   if (b.displayName !== undefined) u.displayName = clean(b.displayName, 40) || u.username;
   if (b.bio !== undefined) u.bio = clean(b.bio, 280);
   if (b.country !== undefined) u.country = clean(b.country, 60);
-  if (b.gender !== undefined) {
-    const g = clean(b.gender, 30);
-    if (g && !GENDER_VALUES.includes(g) && g !== 'Non-binary')
-      return res.status(400).json({ error: 'Please choose Male, Female, Other, or Prefer not to say.' });
-    u.gender = g;
-  }
-  if (b.lookingFor !== undefined) u.lookingFor = normalizeLookingFor(b.lookingFor, u.gender);
+  /* gender/lookingFor from old clients are accepted and ignored. */
   if (b.language !== undefined) u.language = clean(b.language, 40);
   if (Array.isArray(b.interests)) u.interests = b.interests.map(i => clean(i, 30)).filter(Boolean).slice(0, 10);
   if (b.avatar !== undefined) {
@@ -805,7 +794,7 @@ app.put('/api/profile', requireAuth, async (req, res) => {
   if (b.privacy && typeof b.privacy === 'object') {
     u.privacy = Object.assign({}, u.privacy, {
       photo: !!b.privacy.photo, bio: !!b.privacy.bio, country: !!b.privacy.country,
-      interests: !!b.privacy.interests, age: !!b.privacy.age, gender: !!b.privacy.gender,
+      interests: !!b.privacy.interests, age: !!b.privacy.age,
     });
   }
   await put('users', u);
@@ -1041,13 +1030,7 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
     activeBans: all('bans').filter(b => b.active).length,
     flags24h: all('flags').filter(f => f.at > now() - 24 * 3600 * 1000).length,
     telegramBot: tgConfigured(), telegramClaimed: !!TG_ADMIN,
-    matchesToday: (() => {
-      const ms = all('matches').filter(m => m.date === today);
-      const by = { mf: 0, mm: 0, ff: 0, other: 0 };
-      ms.forEach(m => { by[m.pair in by ? m.pair : 'other'] += 1; });
-      return Object.assign(by, { total: ms.length,
-        oppositePct: ms.length ? Math.round(by.mf / ms.length * 100) : null });
-    })(),
+    matchesToday: { total: all('matches').filter(m => m.date === today).length },
   });
 });
 app.get('/api/admin/codes', requireAdmin, (req, res) => {
@@ -1093,7 +1076,7 @@ app.get('/api/admin/users', requireAdmin, (req, res) => {
   res.json({
     users: users.slice(0, 200).map(u => ({
       id: u._id, username: u.username, email: u.email, displayName: u.displayName,
-      country: u.country, gender: u.gender || '', lookingFor: normalizeLookingFor(u.lookingFor, u.gender),
+      country: u.country,
       role: u.role, status: u.status, vip: isVip(u), vipUntil: u.vipUntil,
       createdAt: u.createdAt, lastSeen: u.lastSeen, lastIp: u.lastIp || '',
       knownIps: u.knownIps || [], deviceCount: (u.devices || []).length,
@@ -1169,11 +1152,7 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
   }
   if (b.announcement !== undefined) s.announcement = clean(b.announcement, 300);
   if (b.maintenance !== undefined) s.maintenance = !!b.maintenance;
-  if (b.oppositeGenderMatching !== undefined) s.oppositeGenderMatching = !!b.oppositeGenderMatching;
-  if (b.oppositeGenderTargetPct !== undefined)
-    s.oppositeGenderTargetPct = Math.min(Math.max(parseInt(b.oppositeGenderTargetPct, 10) || 75, 0), 100);
-  if (b.preferredWaitSeconds !== undefined)
-    s.preferredWaitSeconds = Math.min(Math.max(parseInt(b.preferredWaitSeconds, 10) || 0, 0), 120);
+  /* Legacy opposite-gender settings from old clients are ignored. */
   if (b.abuseFlagThreshold !== undefined)
     s.abuseFlagThreshold = Math.min(Math.max(parseInt(b.abuseFlagThreshold, 10) || 3, 1), 100);
   ['freeDailyConnections', 'vipDailyConnections', 'freeDailyMessages', 'vipDailyMessages'].forEach(k => {
@@ -1234,29 +1213,10 @@ function leaveRoom(socket, notifyPartner) {
   });
   rooms.delete(roomId);
 }
-/* Opposite-gender-weighted matchmaking.
-   Tier by mutual Looking-for satisfaction first, then interests/country/
-   language, then Premium priority inside the tier. A low-tier partner
-   (preference not satisfied) is only used after the preferred-wait window,
-   so a male looking for a female waits a few seconds for one to arrive
-   instead of instantly getting another male — but never waits forever. */
-function preferenceState(entry, cand) {
-  const want = normalizeLookingFor(entry.prefs && entry.prefs.lookingFor, entry.user.gender);
-  if (want === 'anyone') return 'neutral';
-  return normalizeGender(cand.user.gender) === want ? 'yes' : 'no';
-}
-function matchTier(a, b) {
-  if (store.settings && store.settings.oppositeGenderMatching === false) return 50;
-  const ab = preferenceState(a, b), ba = preferenceState(b, a);
-  if (ab === 'yes' && ba === 'yes') return 100;        // mutual preference (usually opposite gender)
-  if ((ab === 'yes' && ba === 'neutral') || (ab === 'neutral' && ba === 'yes')) return 85;
-  if (ab === 'neutral' && ba === 'neutral') {
-    return genderPairKey(a.user, b.user) === 'mf' ? 75 : 60; // anyone/anyone: still prefer opposite
-  }
-  if ((ab === 'yes' && ba === 'no') || (ab === 'no' && ba === 'yes')) return 40;
-  if (ab === 'neutral' || ba === 'neutral') return 25;
-  return 10;                                            // neither preference satisfied
-}
+/* Instant first-available matchmaking (no gender preference): score by
+   shared interests/country/language, then Premium priority; longest-waiting
+   first among equals. BD-only scope, blocks and bans are eligibility rules. */
+function matchTier() { return 50; }
 function matchScore(a, b) {
   let score = matchTier(a, b) * 1000;
   const ai = new Set((a.user.interests || []).map(x => x.toLowerCase()));
@@ -1290,13 +1250,7 @@ function bestPartner(entry) {
   }
   return best;
 }
-function matchAcceptableNow(a, b) {
-  if (!store.settings || store.settings.oppositeGenderMatching === false) return true;
-  if (matchTier(a, b) >= 60) return true;               // preference satisfied / anyone
-  const waitMs = Math.max(0, (store.settings.preferredWaitSeconds == null
-    ? 10 : store.settings.preferredWaitSeconds) * 1000);
-  return now() - a.joinedAt >= waitMs || now() - b.joinedAt >= waitMs; // fallback, no infinite wait
-}
+function matchAcceptableNow() { return true; } // first-available, no preference hold
 let matchTimer = null;
 function scheduleMatchRetry() {
   if (matchTimer || !queue.length) return;
@@ -1314,7 +1268,7 @@ async function attemptMatches() {
       if (!queue.includes(entry) || entry.socket.data.roomId) continue;
       const partner = bestPartner(entry);
       if (!partner) continue;
-      if (!matchAcceptableNow(entry, partner)) continue; // hold for preferred gender a few seconds
+      if (!matchAcceptableNow(entry, partner)) continue;
       const over = [entry, partner].find(e =>
         overLimit(usageFor(e.user._id).connections, limitsFor(e.user).connections));
       if (over) {
@@ -1424,10 +1378,9 @@ io.on('connection', socket => {
         return socket.emit('chatError', { message: 'Video chat is not available on STRANGERX. Text chat only.' });
       const mode = 'text';
       const fresh0 = get('users', user._id) || user;
-      if (payload && GENDER_VALUES.includes(clean(payload.gender, 30))) fresh0.gender = clean(payload.gender, 30);
       if (payload && clean(payload.country, 60)) fresh0.country = clean(payload.country, 60);
       const prefs = {
-        lookingFor: normalizeLookingFor(payload && payload.lookingFor, fresh0.gender),
+        lookingFor: 'anyone', // legacy field; gender preference removed, old clients ignored
         countryScope: payload && payload.countryScope === 'bd' ? 'bd' : 'world',
         country: clean(payload && payload.country, 60),
         language: clean(payload && payload.language, 40),
