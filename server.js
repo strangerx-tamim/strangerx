@@ -613,10 +613,8 @@ app.get('/api/config', (req, res) => res.json({
   premiumDailyConnections: store.settings.vipDailyConnections,
   gifEnabled: !!process.env.TENOR_API_KEY,
 }));
-app.get('/api/stats', (req, res) => res.json({
-  online: onlineCount(), guests: all('users').filter(u => u.guest).length,
-  registered: all('users').length, activeChats: rooms.size,
-}));
+/* No public stats endpoint: the real online count is admin-only
+   (see /api/admin/stats and the Telegram bot), never shown to visitors. */
 /* Video chat was removed (text-only). Old clients asking for ICE servers
    get a clean rejection instead of signaling config. */
 app.get('/api/ice', (req, res) => res.status(410).json({ error: 'Video chat is not available on AnonChatBD. Text chat only.' }));
@@ -1387,8 +1385,6 @@ io.use((socket, next) => {
 io.on('connection', socket => {
   const user = socket.data.user;
   recordAccess(user, socket.data.ip, socket.data.deviceId).catch(() => {});
-  io.emit('presence', { online: onlineCount() });
-
   socket.on('findStranger', async (payload) => {
     try {
       if (payload && payload.mode === 'video')
@@ -1419,7 +1415,7 @@ io.on('connection', socket => {
       const entry = { socket, user: fresh, mode, prefs, joinedAt: now() };
       socket.data.mode = mode; socket.data.prefs = prefs;
       queue.push(entry);
-      socket.emit('searching', { online: onlineCount(), queue: queue.length });
+      socket.emit('searching', {});
       await attemptMatches();
     } catch (e) { console.error(e); socket.emit('chatError', { message: 'Matchmaking failed. Please retry.' }); }
   });
@@ -1430,7 +1426,7 @@ io.on('connection', socket => {
     const mode = socket.data.mode || 'text';
     const prefs = socket.data.prefs || {};
     leaveRoom(socket, true);
-    socket.emit('searching', { online: onlineCount(), queue: queue.length });
+    socket.emit('searching', {});
     /* re-enter matchmaking with the same preferences */
     setTimeout(() => socket.emit('requeue', { mode, prefs }), 50);
   });
@@ -1571,7 +1567,6 @@ io.on('connection', socket => {
   socket.on('disconnect', () => {
     removeFromQueue(socket);
     leaveRoom(socket, true);
-    io.emit('presence', { online: onlineCount() });
   });
 });
 
