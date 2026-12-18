@@ -1,4 +1,4 @@
--- STRANGERX database schema (auto-applied on boot by server.js).
+-- AnonChatBD database schema (auto-applied on boot by server.js).
 -- Collections are stored as JSONB documents for simplicity at small/medium scale.
 -- If you outgrow this, migrate each JSONB field to typed columns using the
 -- field lists in README.md / server.js (users, vip_codes, reports, ...).
