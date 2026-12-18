@@ -1319,6 +1319,10 @@ function render() {
     location.hash = '#/'; r = 'home';
   }
   if (r === 'video') { location.hash = '#/chat'; r = 'chat'; }
+  /* Full-screen chatbox: conversation screens (matched stranger chat and
+     Friends thread) fill the whole viewport; other pages keep normal chrome. */
+  document.body.classList.toggle('chat-fullscreen',
+    !!state.user && ((r === 'chat' && state.chat.status === 'matched') || r.indexOf('inbox/') === 0));
   renderChrome(r);
   const app = $('#app');
   pickerOpen = null;
