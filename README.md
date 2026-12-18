@@ -1,7 +1,7 @@
 # STRANGERX — Meet. Chat. Connect. 👑
 
 A complete random stranger chat platform: **guest-only — no signup, just talk.**
-One-tap random **text** and **video** (WebRTC) matchmaking, optional guest photo/privacy
+One-tap random **text** matchmaking (text-only — no video), optional guest photo/privacy
 settings, **Premium activation codes** you sell via Telegram, unlimited chat for free and
 Premium guests, mutual-consent friends inbox, report/block moderation, and a full **admin dashboard**.
 18+ only.
@@ -30,7 +30,7 @@ Premium guests, mutual-consent friends inbox, report/block moderation, and a ful
 - Optional guest avatar/photo upload lives in Settings (never mandatory): blurred placeholder
   for free partners, clear only for Premium and only if the owner's privacy toggle allows it.
 
-**Stack:** Node.js + Express + Socket.IO (realtime + WebRTC signaling) + PostgreSQL.
+**Stack:** Node.js + Express + Socket.IO (realtime text chat) + PostgreSQL.
 One single app — no build step. Runs on free hosting.
 
 ---
@@ -84,9 +84,6 @@ You need two free accounts (both sign up with GitHub/Google, no card):
 - **Render free** sleeps after ~15 min without visitors; the next visitor waits
   ~30–60 seconds for wake-up. Fine for starting; upgrade (~$7/mo) removes sleep.
 - **Neon free** is plenty for thousands of users at this scale.
-- Video uses free Google STUN. Some networks (strict NAT/mobile data) need a
-  **TURN server**: get free credentials at **metered.ca** (free tier) and set
-  `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` in Render → Environment.
 - GIF search needs a free **Tenor API key** (`TENOR_API_KEY`).
 - Guests have no email/password at all. Only the admin account has a password
   (recovery code shown at admin claim).
@@ -143,14 +140,14 @@ Admin, and redeem it as a guest.
   server-side atomic redemption, auto-expiry,
   clear photo/profile viewing (privacy-respecting), messaging specific users first (friends always message free), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (default @demosbro; Admin → Settings → "Your Telegram link"), where they send their guest code.
 - **Unlimited chat:** free and Premium users both chat without daily connection/message caps (admin limit fields treat 0 as unlimited; defaults are 0).
-- **Video:** WebRTC with server signaling, camera/mic toggles, switch camera,
-  fullscreen, connection + network-quality indicator. Camera/mic only after the
-  user taps Start. STUN built in, TURN via env vars.
+- **Text-only:** there is no video/voice chat and no camera/microphone access.
+  Old video clients are rejected cleanly (`#/video` redirects to text chat,
+  `/api/ice` returns 410, WebRTC `signal` events are refused, never relayed).
 - **Optional guest photo:** never mandatory. Partner photos are blurred for
   free guests (placeholder only; the clear photo is never sent to them) —
   tapping shows “Unlock this benefit with Premium” + Buy Now Premium.
   Premium sees the clear photo only if the partner's privacy allows it.
-- **Hidden codenames:** in random text/video chat your real name/username is
+- **Hidden codenames:** in random text chat your real name/username is
   never shown — partners see a random alias (e.g. “Silent Fox #4821”) that
   changes every match, in headers, typing indicator and system messages.
   Identity (guest code) is revealed only via Premium profile viewing
