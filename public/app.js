@@ -57,7 +57,6 @@ const ICON_PATHS = {
   play: '<polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/>',
   pause: '<rect x="5" y="4" width="4.5" height="16" rx="1.2" fill="currentColor" stroke="none"/><rect x="14.5" y="4" width="4.5" height="16" rx="1.2" fill="currentColor" stroke="none"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
-  bot: '<rect width="18" height="12" x="3" y="8" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="8.5" cy="13" r=".5" fill="currentColor"/><circle cx="15.5" cy="13" r=".5" fill="currentColor"/><path d="M9.5 16.5h5"/>',
   bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
 };
 const icon = (name, cls) => '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || ICON_PATHS.chat) + '</svg>';
@@ -466,7 +465,6 @@ const state = {
   chat: { status: 'idle', partner: null, partnerOnline: false, roomId: null, msgs: [], typing: false, prefs: null, reply: null },
   inbox: { conversations: [], unread: 0, threadUser: null, threadOnline: false, messages: [], canSend: false, blocked: false, typing: false, reply: null },
   channels: { list: [], current: null, info: null, alias: '', messages: [], presence: 0, typingAlias: '', reply: null },
-  bot: { msgs: [], typing: false, reply: null, started: false, name: '', auto: false },
 };
 const ui = Object.assign({ theme: 'dark', wallpaper: 'none', font: 16, sound: true, notifications: false },
   JSON.parse(localStorage.getItem('sx_ui') || '{}'));
@@ -585,7 +583,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219u" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219v" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -642,7 +640,6 @@ function connectSocket() {
     toast('Connected with ' + d.partner.displayName + '!');
     beep();
     if (isChatRoute()) render();
-    else if (route() === 'bot') render(); /* shows "real stranger found — switch" banner */
   });
   socket.on('partnerLeft', d => {
     state.chat.status = 'left'; state.chat.typing = false; state.chat.partnerOnline = false;
@@ -669,19 +666,6 @@ function connectSocket() {
   socket.on('reaction', d => {
     const m = state.chat.msgs.find(x => x.id === d.id);
     if (m) { m.reactions = d.reactions; updateReactionsEl(document.querySelector('[data-mid="' + d.id + '"]'), m); }
-  });
-  socket.on('botMessage', msg => {
-    state.bot.msgs.push(Object.assign({}, msg, { mine: false }));
-    beep(); appendBotMessage(msg, false);
-  });
-  socket.on('botTyping', d => { state.bot.typing = !!d.typing; renderBotTyping(); });
-  socket.on('botDelivered', d => {
-    const m = state.bot.msgs.find(x => x.id === d.id);
-    if (m) { m.status = 'Delivered'; updateBotMsgMeta(d.id); }
-  });
-  socket.on('botReaction', d => {
-    const m = state.bot.msgs.find(x => x.id === d.id);
-    if (m) { m.reactions = d.reactions; updateReactionsEl(document.querySelector('[data-bmid="' + d.id + '"]'), m); }
   });
   socket.on('channelReaction', d => {
     if (state.channels.current !== d.channel) return;
@@ -770,7 +754,6 @@ function route() {
   return h || 'chat'; /* chat setup is the first screen on open */
 }
 function findStranger(prefs) {
-  state.bot.autoOptOut = false;
   connectSocket();
   state.chat.prefs = prefs || state.chat.prefs || {};
   state.chat.status = 'searching';
@@ -815,8 +798,7 @@ function guestFormHtml() {
     '<label class="check"><input type="checkbox" id="guest-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="center" style="margin-top:6px">' +
-    '<button id="start-text" class="btn btn-primary btn-block" style="font-size:16.5px;padding:16px">' + icon('chat') + ' Start chatting</button>' +
-    '<button id="start-bot" class="btn btn-ghost btn-block bot-entry" style="margin-top:10px">' + icon('bot') + ' Chat with AI Bot</button></div>' +
+    '<button id="start-text" class="btn btn-primary btn-block" style="font-size:16.5px;padding:16px">' + icon('chat') + ' Start chatting</button></div>' +
     '<p class="center muted setup-note">Hidden codename · Random anime avatar · Unlimited</p></div>';
 }
 function readGuestForm() {
@@ -845,23 +827,9 @@ async function startGuestChat() {
 function bindHome() {
   const t = $('#start-text');
   if (t) t.addEventListener('click', () => startGuestChat());
-  const b = $('#start-bot');
-  if (b) b.addEventListener('click', async () => {
-    const form = readGuestForm();
-    if (!form) return;
-    try { await ensureGuest(form); location.hash = '#/bot'; render(); }
-    catch (err) { const box = $('#form-msg'); if (box) box.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
-  });
-}
-async function goBot() {
-  state.bot.auto = false;
-  if (state.chat.status === 'searching' && state.socket) state.socket.emit('cancelSearch');
-  state.chat.status = 'idle';
-  try { if (!state.user) await ensureGuest({}); } catch (err) { toast('' + err.message); return; }
-  location.hash = '#/bot'; render();
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219u" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219v" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -952,7 +920,6 @@ function prefsFormHtml() {
     '<label class="field">Shared interests (comma separated)<input id="pref-interests" value="' + esc((p.interests || []).join(', ')) + '" placeholder="Anime, Gaming, Music"></label>' +
     '<button class="btn btn-primary btn-block" id="start-find" style="font-size:17px;padding:17px">' +
     '' + icon('zap') + ' Find a stranger</button>' +
-    '<button class="btn btn-ghost btn-block bot-entry" id="prefs-bot" style="margin-top:10px">' + icon('bot') + ' Chat with AI Bot</button>' +
     '<p class="center mt muted">18+ only · Be kind · <a href="#/safety" style="color:var(--blue)">Safety rules</a></p></div>';
 }
 function readPrefs() {
@@ -969,8 +936,6 @@ function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
     '' + icon('chat') + '</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
     '<p class="muted mt">Finding someone for you…</p>' + 
-    '<p class="muted mt">No one yet? 🤖 AI Bot auto-join korbe koyek second e — ba ekhoni chat koro</p>' +
-    '<p class="mt"><button class="btn btn-ghost bot-entry" id="searching-bot">' + icon('bot') + ' Chat with AI Bot</button></p>' +
     '<p class="mt"><button class="next-end-btn" id="cancel-search" title="End searching">' + icon('x') + ' End</button></p></div>';
 }
 function leftHtml() {
@@ -1092,20 +1057,6 @@ function bindChatCommon() {
     } catch (err) { toast('' + err.message); return; }
     findStranger(prefs);
   });
-  ['prefs-bot', 'searching-bot'].forEach(id => {
-    const b = document.getElementById(id);
-    if (b) b.addEventListener('click', () => goBot());
-  });
-  if ($('#cancel-search') && state.chat.status === 'searching') {
-    /* AI Bot auto-activates after ~4s with no stranger; queue stays live,
-       so a real match can still arrive and offer a switch. */
-    setTimeout(() => {
-      if (state.chat.status === 'searching' && route() === 'chat' && !state.bot.autoOptOut) {
-        state.bot.auto = true;
-        location.hash = '#/bot'; render();
-      }
-    }, 4000);
-  }
   const cancel = $('#cancel-search');
   if (cancel) cancel.addEventListener('click', () => { state.socket.emit('cancelSearch'); state.chat.status = 'idle'; render(); });
   const again = $('#find-again');
@@ -1297,137 +1248,6 @@ function togglePicker(kind) {
 }
 
 /* ---------------- profile / Premium / settings ---------------- */
-
-/* ---------------- AI bot chat: codename_bot · 🤖 AI Bot (clearly labelled AI) ---------------- */
-function viewBot() {
-  return '<div class="chat-shell">' +
-    '<div class="chat-head"><div class="avatar-wrap"><img class="avatar sm" src="/logo.png?v=20261219u" alt="AI Bot"></div>' +
-    '<div class="who"><b><span id="bot-name">' + esc(state.bot.name || 'AI Bot') + '</span> <span class="bot-badge">🤖 AI Bot</span></b>' +
-    '<span class="head-sub">' + presenceLabel(true) + '<span class="head-sep">·</span><span class="muted">AI, not a human</span></span></div>' +
-    '<button class="icon-btn" id="bot-random" title="Chat with a real stranger">' + icon('chat') + '</button></div>' +
-    (state.chat.status === 'matched'
-      ? '<div class="bot-switch-banner">🎉 Real stranger found! <button class="btn btn-primary btn-sm" id="bot-switch">Switch to stranger</button></div>' : '') +
-    '<div class="messages" id="bot-messages"><div class="sys-msg">' + icon('bot') +
-    (state.bot.auto
-      ? ' 🤖 AI Bot joined while you wait — real stranger pelei switch korte parba. Ami AI program, manush na!'
-      : ' You are chatting with <b>' + esc(state.bot.name || 'AI Bot') + ' · 🤖 AI Bot</b> — an AI program, not a real person. Adda dao, moja koro!') +
-    ' 18+ only.' + gestureHintHtml() + '</div></div>' +
-    '<div class="bot-chips">' +
-    ['Ekta joke bolo', 'Anime niye kotha boli', 'Gaming', 'Premium ki?', 'Mon kharap'].map(c =>
-      '<button class="bot-chip" data-bot-chip="' + esc(c) + '">' + esc(c) + '</button>').join('') + '</div>' +
-    '<div id="bot-reply-slot"></div>' +
-    '<div class="composer"><button class="next-end-btn" id="bot-end" title="End bot chat">' + icon('x') + ' End</button>' +
-    '<textarea id="bot-input" rows="1" placeholder="Message AI Bot…" maxlength="1000"></textarea>' +
-    '<button class="icon-btn mic-btn" id="bot-mic" title="Hold to record voice message">' + icon('mic') + '</button>' +
-    '<button class="send-btn" id="bot-send" title="Send">' + icon('send') + '</button></div></div>';
-}
-function botMsgHtml(msg, mine) {
-  let inner = '';
-  if (msg.type === 'voice') inner = voiceHtml(msg);
-  else if (msg.type === 'sticker') inner = '<span class="sticker">' + esc(msg.body.replace(/^vip-/, '')) + '</span>';
-  else if (msg.type === 'image') inner = '<img class="chat-img" src="' + esc(msg.body) + '" alt="Shared image">';
-  else if (msg.type === 'gif') inner = '<img class="chat-img" src="' + esc(msg.body) + '" alt="GIF">';
-  else inner = esc(msg.body).replace(/\n/g, '<br>');
-  return '<div class="msg ' + (mine ? 'me' : 'them') + '" data-bmid="' + esc(msg.id) + '">' +
-    quoteHtml(msg.quote) + inner +
-    '<span class="meta" data-meta>' + fmtTime(msg.at) + (mine ? ' · ' + esc(msg.status || 'Sending') : ' · 🤖 AI Bot') + '</span>' +
-    reactionsHtml(msg.reactions) + msgActionsHtml() + '</div>';
-}
-function appendBotMessage(msg, mine) {
-  const box = $('#bot-messages');
-  if (!box) return;
-  const typingEl = $('#bot-typing-el'); if (typingEl) typingEl.remove();
-  box.insertAdjacentHTML('beforeend', botMsgHtml(msg, mine));
-  bindBotMessageEl(box.lastElementChild, msg, mine);
-  box.scrollTop = box.scrollHeight;
-  if (state.bot.typing) renderBotTyping();
-}
-function bindBotMessageEl(el, msg, mine) {
-  if (!el) return;
-  bindVoice(el, msg);
-  bindMsgActions(el, msg, {
-    mine: !!mine,
-    onReply: () => {
-      state.bot.reply = { id: msg.id, alias: mine ? 'You' : ((state.bot.name || 'AI Bot') + ' · 🤖 AI Bot'), text: snippetOf(msg) };
-      renderBotReplyBar();
-      const input = $('#bot-input'); if (input) input.focus();
-    },
-    onReact: emoji => state.socket.emit('botReaction', { id: msg.id, emoji }),
-  });
-}
-function renderBotReplyBar() {
-  renderReplyBar('bot-reply-slot', state.bot.reply, () => { state.bot.reply = null; renderBotReplyBar(); });
-}
-function updateBotMsgMeta(id) {
-  const el = document.querySelector('[data-bmid="' + id + '"] [data-meta]');
-  const msg = state.bot.msgs.find(m => m.id === id);
-  if (el && msg) el.textContent = fmtTime(msg.at) + ' · ' + (msg.status || '');
-}
-function renderBotTyping() {
-  const box = $('#bot-messages');
-  if (!box) return;
-  const existing = $('#bot-typing-el');
-  if (state.bot.typing && !existing) {
-    box.insertAdjacentHTML('beforeend', '<div class="typing" id="bot-typing-el"><span></span><span></span><span></span><em style="font-style:normal;margin-left:8px">' + esc(state.bot.name || 'AI Bot') + ' · 🤖 AI Bot is typing…</em></div>');
-    box.scrollTop = box.scrollHeight;
-  } else if (!state.bot.typing && existing) existing.remove();
-}
-function sendBot(type, body, duration) {
-  const reply = state.bot.reply;
-  const msg = { id: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), type, body,
-    duration: duration || null, at: Date.now(), status: 'Sending', mine: true,
-    quote: reply ? { id: reply.id, alias: reply.alias, text: reply.text } : null,
-    reactions: { counts: {}, mine: null } };
-  state.bot.reply = null; renderBotReplyBar();
-  state.bot.msgs.push(msg);
-  appendBotMessage(msg, true);
-  state.socket.emit('botMessage', { type, body, duration: duration || undefined, clientId: msg.id, replyTo: reply ? reply.id : undefined },
-    ack => { if (ack && !ack.ok) { msg.status = 'Failed'; updateBotMsgMeta(msg.id); toast(ack.error || 'Message failed.'); } });
-}
-function bindBot() {
-  connectSocket();
-  const input = $('#bot-input');
-  if (!input) return;
-  autoGrow(input);
-  state.bot.msgs.forEach(m => appendBotMessage(m, m.mine));
-  renderBotReplyBar();
-  renderBotTyping();
-  if (!state.bot.started) {
-    state.bot.started = true;
-    state.socket.emit('botStart', {}, ack => {
-      if (ack && ack.ok && ack.bot) {
-        state.bot.name = ack.bot.name;
-        const el = $('#bot-name'); if (el) el.textContent = ack.bot.name;
-      } else if (ack && !ack.ok) toast(ack.error || 'AI Bot unavailable.');
-    });
-  }
-  const doSend = () => {
-    const text = input.value.trim();
-    if (!text) return;
-    input.value = ''; input.style.height = 'auto';
-    sendBot('text', text);
-  };
-  $('#bot-send').addEventListener('click', doSend);
-  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
-  attachVoiceRecorder($('#bot-mic'), v => sendBot('voice', v.body, v.duration));
-  $$('[data-bot-chip]').forEach(b => b.addEventListener('click', () => sendBot('text', b.dataset.botChip)));
-  const switchBtn = $('#bot-switch');
-  if (switchBtn) switchBtn.addEventListener('click', () => {
-    state.bot.auto = false;
-    location.hash = '#/chat'; render();
-  });
-  $('#bot-end').addEventListener('click', () => {
-    if (state.socket) state.socket.emit('botEnd');
-    const wasAuto = state.bot.auto;
-    if (wasAuto) state.bot.autoOptOut = true;
-    state.bot = { msgs: [], typing: false, reply: null, started: false, name: '', auto: false };
-    /* Auto bot while searching: End = keep waiting for a real stranger.
-       Manual bot: End = back to chat setup. */
-    location.hash = '#/chat'; render();
-    if (wasAuto && state.chat.status === 'searching') toast('Waiting for a real stranger…');
-  });
-  $('#bot-random').addEventListener('click', () => { location.hash = '#/chat'; render(); });
-}
 
 function viewProfile() {
   const u = state.user;
@@ -2215,12 +2035,12 @@ function renderInner() {
   /* Full-screen chatbox: conversation screens (matched stranger chat and
      Friends thread) fill the whole viewport; other pages keep normal chrome. */
   document.body.classList.toggle('chat-fullscreen',
-    !!state.user && ((r === 'chat' && state.chat.status === 'matched') || r === 'bot' || r.indexOf('inbox/') === 0 || r.indexOf('channels/') === 0));
+    !!state.user && ((r === 'chat' && state.chat.status === 'matched') || r.indexOf('inbox/') === 0 || r.indexOf('channels/') === 0));
   leaveChannelIfNeeded(r);
   renderChrome(r);
   const app = $('#app');
   pickerOpen = null;
-  const guestRoutes = ['chat', 'profile', 'bot'];
+  const guestRoutes = ['chat', 'profile'];
   if ((guestRoutes.includes(r) || r.indexOf('inbox') === 0) && !state.user) {
     app.innerHTML = viewHome(); bindHome();
     toast('No signup — pick who you are and tap Start chatting.');
@@ -2233,7 +2053,6 @@ function renderInner() {
   switch (r) {
     case 'admin-login': app.innerHTML = viewAdminLogin(); bindAdminLogin(); break;
     case 'chat': app.innerHTML = viewChat(); bindChat(); break;
-    case 'bot': app.innerHTML = viewBot(); bindBot(); break;
     case 'profile': app.innerHTML = viewProfile(); bindProfile(); break;
     case 'premium': case 'vip': app.innerHTML = viewPremium(); bindPremium(); break;
     case 'inbox': app.innerHTML = viewInbox(); bindInbox(); break;
@@ -2255,7 +2074,7 @@ function renderInner() {
       } else { app.innerHTML = viewHome(); bindHome(); }
       break;
   }
-  if (r !== 'chat' && r !== 'bot' && r.indexOf('inbox/') !== 0 && r.indexOf('channels/') !== 0) window.scrollTo({ top: 0 });
+  if (r !== 'chat' && r.indexOf('inbox/') !== 0 && r.indexOf('channels/') !== 0) window.scrollTo({ top: 0 });
 }
 function render() {
   try { renderInner(); }
