@@ -640,8 +640,9 @@ app.get('/api/config', (req, res) => res.json({
   premiumDailyConnections: store.settings.vipDailyConnections,
   gifEnabled: !!process.env.TENOR_API_KEY,
 }));
-/* No public stats endpoint: the real online count is admin-only
-   (see /api/admin/stats and the Telegram bot), never shown to visitors. */
+/* Real online count only: actual connected guest sockets, never faked.
+   Shown as a live pill on the chat setup; also broadcast over sockets. */
+app.get('/api/presence', (req, res) => res.json({ online: onlineCount() }));
 /* Video chat was removed (text-only). Old clients asking for ICE servers
    get a clean rejection instead of signaling config. */
 app.get('/api/ice', (req, res) => res.status(410).json({ error: 'Video chat is not available on AnonChatBD. Text chat only.' }));
@@ -928,7 +929,7 @@ app.get('/api/inbox', requireAuth, (req, res) => {
     msgs.sort((a, b) => a.at - b.at);
     const last = msgs[msgs.length - 1];
     conversations.push({
-      user: publicProfile(other, req.user),
+      user: Object.assign(publicProfile(other, req.user), { online: isUserOnline(otherId) }),
       lastMessage: { body: last.body, at: last.at, mine: last.fromId === me },
       unread: msgs.filter(m => m.toId === me && !m.readAt).length,
       updatedAt: last.at,
@@ -940,7 +941,7 @@ app.get('/api/inbox', requireAuth, (req, res) => {
     if (byOther.has(otherId)) continue;
     const other = get('users', otherId);
     if (!other) continue;
-    conversations.push({ user: publicProfile(other, req.user),
+    conversations.push({ user: Object.assign(publicProfile(other, req.user), { online: isUserOnline(otherId) }),
       lastMessage: { body: '🤝 You are friends — say hi!', at: f.at, mine: false },
       unread: 0, updatedAt: f.at, blocked: isBlocked(me, otherId), friend: true });
   }
@@ -958,7 +959,7 @@ app.get('/api/inbox/:username', requireAuth, async (req, res) => {
   }
   if (changed) emitToUser(target._id, 'dmRead', { by: displayId(req.user) });
   res.json({
-    user: publicProfile(target, req.user),
+    user: Object.assign(publicProfile(target, req.user), { online: isUserOnline(target._id) }),
     messages: msgs.slice(-200).map(m => dmPublic(m, req.user._id)),
     premium: hasPremium(req.user),
     canSend: msgs.length > 0 || hasPremium(req.user) || areFriends(req.user._id, target._id),
@@ -1238,6 +1239,21 @@ function onlineCount() {
   io.sockets.sockets.forEach(s => { if (s.data.user) ids.add(s.data.user._id); });
   return ids.size;
 }
+/* Real presence from live socket connections only — never simulated. */
+function isUserOnline(userId, exceptSocketId) {
+  let found = false;
+  io.sockets.sockets.forEach(s => {
+    if (s.id !== exceptSocketId && s.data.user && s.data.user._id === userId) found = true;
+  });
+  return found;
+}
+function broadcastPresence() { io.emit('presence', { online: onlineCount() }); }
+function notifyFriendPresence(user, online) {
+  for (const f of all('friends').filter(f => f.aId === user._id || f.bId === user._id)) {
+    emitToUser(f.aId === user._id ? f.bId : f.aId, 'friendPresence',
+      { username: displayId(user), online: !!online });
+  }
+}
 function emitToUser(userId, event, data) {
   io.sockets.sockets.forEach(s => {
     if (s.data.user && s.data.user._id === userId) s.emit(event, data);
@@ -1266,7 +1282,10 @@ function leaveRoom(socket, notifyPartner) {
   room.members.forEach(m => {
     if (m.id !== socket.id) {
       m.data.roomId = null;
-      if (notifyPartner) m.emit('partnerLeft', { reason: (alias || 'Stranger') + ' disconnected.', alias: alias || 'Stranger' });
+      if (notifyPartner) {
+        m.emit('partnerPresence', { online: false, alias: alias || 'Stranger' });
+        m.emit('partnerLeft', { reason: (alias || 'Stranger') + ' disconnected.', alias: alias || 'Stranger' });
+      }
     }
   });
   rooms.delete(roomId);
@@ -1372,7 +1391,8 @@ function channelPresence(slug) {
 function channelPublicMessage(m, viewerId) {
   /* Only alias + body + time leave the server — no user id/username/code. */
   return { id: m._id, channel: m.channel, alias: m.alias, body: m.body,
-    at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId };
+    at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId,
+    online: isUserOnline(m.userId) };
 }
 function channelHistory(slug, viewerId) {
   return all('channel_messages').filter(m => m.channel === slug)
@@ -1408,7 +1428,7 @@ function partnerPayload(partnerUser, viewerUser, alias) {
      get a blurred placeholder, never the clear image. */
   const clearAvatar = premium && profile && profile.avatar ? profile.avatar : '';
   return {
-    alias, displayName: alias, locked: !premium, vip: isVip(partnerUser),
+    alias, displayName: alias, locked: !premium, vip: isVip(partnerUser), online: true,
     avatar: clearAvatar || blurredAvatarPlaceholder(alias),
     avatarBlurred: !clearAvatar,
     profile,
@@ -1459,6 +1479,9 @@ io.use((socket, next) => {
 io.on('connection', socket => {
   const user = socket.data.user;
   recordAccess(user, socket.data.ip, socket.data.deviceId).catch(() => {});
+  socket.emit('presence', { online: onlineCount() });
+  broadcastPresence();
+  if (!isUserOnline(user._id, socket.id)) notifyFriendPresence(user, true);
   socket.on('findStranger', async (payload) => {
     try {
       if (payload && payload.mode === 'video')
@@ -1645,9 +1668,16 @@ io.on('connection', socket => {
   function leaveChannel() {
     const slug = socket.data.channelSlug;
     if (!slug) return;
+    const alias = socket.data.channelAlias;
     socket.data.channelSlug = null; socket.data.channelAlias = null;
     socket.leave('channel:' + slug);
     broadcastChannelPresence(slug);
+    let stillHere = false;
+    io.sockets.sockets.forEach(s => {
+      if (s.id !== socket.id && s.data.channelSlug === slug && s.data.user && s.data.user._id === user._id) stillHere = true;
+    });
+    if (!stillHere) io.to('channel:' + slug).emit('channelMemberPresence',
+      { channel: slug, alias, online: false });
   }
   socket.on('channelJoin', (payload, cb) => {
     const ack = typeof cb === 'function' ? cb : () => {};
@@ -1667,6 +1697,8 @@ io.on('connection', socket => {
       messages: channelHistory(channel.slug, fresh._id) };
     socket.emit('channelJoined', data);
     broadcastChannelPresence(channel.slug);
+    io.to('channel:' + channel.slug).emit('channelMemberPresence',
+      { channel: channel.slug, alias: socket.data.channelAlias, online: true });
     ack(data);
   });
   socket.on('channelLeave', () => leaveChannel());
@@ -1759,9 +1791,9 @@ io.on('connection', socket => {
   socket.on('disconnect', () => {
     removeFromQueue(socket);
     leaveRoom(socket, true);
-    const slug = socket.data.channelSlug;
-    socket.data.channelSlug = null;
-    if (slug) broadcastChannelPresence(slug);
+    leaveChannel();
+    if (!isUserOnline(user._id, socket.id)) notifyFriendPresence(user, false);
+    setTimeout(broadcastPresence, 30);
   });
 });
 
