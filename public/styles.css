@@ -188,6 +188,39 @@ code.code{font-family:ui-monospace,Menlo,monospace;background:var(--card2);paddi
 .msg img.blurred{filter:blur(22px)}
 .msg .reaction{position:absolute;bottom:-11px;right:8px;background:var(--bg2);border:1px solid var(--border);
   border-radius:999px;padding:1px 7px;font-size:13px}
+/* reply quotes + reactions */
+.quote{display:block;background:rgba(127,127,180,.16);border-left:3px solid var(--purple);
+  border-radius:10px;padding:6px 10px;margin-bottom:7px;font-size:13px;line-height:1.4;max-width:100%}
+.quote b{display:block;font-size:12px;color:var(--blue)}
+.quote span{display:block;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:320px}
+.msg.me .quote{background:rgba(255,255,255,.18);border-left-color:#fff}
+.msg.me .quote b{color:#fff}
+.reactions{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.reaction-pill{background:var(--bg2);border:1px solid var(--border);border-radius:999px;
+  padding:1px 8px;font-size:13px;line-height:1.5}
+.reaction-pill.mine{border-color:var(--purple);background:rgba(139,92,246,.28)}
+.msg-actions{position:absolute;top:-14px;display:flex;gap:2px;opacity:0;transition:.15s;z-index:2}
+.msg.me .msg-actions{left:-8px}.msg.them .msg-actions{right:-8px}
+.msg:hover .msg-actions,.msg:focus-within .msg-actions{opacity:1}
+@media(hover:none){.msg-actions{opacity:.75}}
+.msg-actions button{width:30px;height:30px;border-radius:50%;border:1px solid var(--border);
+  background:var(--bg2);color:var(--text);font-size:14px;cursor:pointer;display:grid;place-items:center;
+  box-shadow:0 4px 14px rgba(0,0,0,.3)}
+.msg-actions button:active{transform:scale(.92)}
+.channel-msg-main{position:relative}
+.channel-msg .msg-actions{position:static;opacity:.75;margin-left:auto}
+.channel-msg-head .channel-report{margin-left:0}
+.channel-msg .reactions{margin-top:7px}
+.reply-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid var(--border);
+  background:color-mix(in srgb,var(--bg2) 70%,transparent);animation:pop .18s ease both}
+.reply-bar .quote{flex:1;margin:0;min-width:0}
+body.chat-fullscreen .reply-bar{flex:none;
+  padding-left:max(14px,calc((100% - 860px)/2));padding-right:max(14px,calc((100% - 860px)/2))}
+.react-row{display:flex;gap:8px;justify-content:center;margin-bottom:14px;flex-wrap:wrap}
+.react-row button{font-size:30px;width:56px;height:56px;border-radius:18px;background:var(--card);
+  border:1px solid var(--border);cursor:pointer;transition:.15s}
+.react-row button:hover{transform:scale(1.12)}
+.react-row button.mine{border-color:var(--purple);background:rgba(139,92,246,.3)}
 .sys-msg{align-self:center;color:var(--muted);font-size:12.5px;font-weight:600;background:var(--card);
   border:1px solid var(--border);padding:7px 14px;border-radius:999px;text-align:center}
 .typing{align-self:flex-start;background:var(--card2);border-radius:18px;padding:11px 15px;display:flex;gap:5px;align-items:center}
