@@ -118,10 +118,21 @@ function reactionsSummary(reactions, viewerId) {
   return { counts, mine: (reactions && viewerId && reactions[viewerId]) || null };
 }
 function quoteSnippet(type, body) {
+  if (type === 'voice') return '🎤 Voice message';
   if (type === 'image') return '🖼️ Photo';
   if (type === 'gif') return '🎞️ GIF';
   if (type === 'sticker') return '🎨 Sticker';
   return String(body || '').slice(0, 140);
+}
+/* Voice messages (Messenger-style): base64 audio data URL, max 60s / ~1.5MB. */
+const VOICE_MAX_B64 = 2000000; /* ~1.5MB of audio once decoded */
+function validateVoice(body, duration) {
+  const m = /^data:audio\/(webm|ogg|mp4|x-m4a|mpeg|aac|wav|3gpp)(;codecs=[a-zA-Z0-9.,_-]+)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(String(body || ''));
+  if (!m) return { error: 'That voice message format is not supported.' };
+  if (m[3].length > VOICE_MAX_B64) return { error: 'Voice message too large (max ~1.5MB).' };
+  const d = Number(duration);
+  if (!isFinite(d) || d < 0.3 || d > 61) return { error: 'Voice messages can be up to 60 seconds.' };
+  return { duration: Math.round(Math.min(d, 60) * 10) / 10 };
 }
 function hashSecret(secret, salt) {
   salt = salt || crypto.randomBytes(16).toString('hex');
@@ -628,12 +639,12 @@ function selfProfile(user) {
 /* ---------------- app & auth ---------------- */
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '1.2mb' }));
+app.use(express.json({ limit: '2.4mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   next();
 });
 /* Cache policy: HTML always revalidates so returning visitors get the
@@ -946,7 +957,7 @@ const dmMessagesFor = (a, b) => all('dm_messages')
   .filter(m => m.threadId === dmThreadId(a, b)).sort((x, y) => x.at - y.at);
 function dmPublic(m, viewerId) {
   return { id: m._id, fromId: m.fromId, toId: m.toId, mine: m.fromId === viewerId,
-    body: m.body, at: m.at, readAt: m.readAt || null,
+    type: m.type || 'text', body: m.body, duration: m.duration || null, at: m.at, readAt: m.readAt || null,
     quote: m.quote ? { id: m.quote.id, alias: m.quote.fromId === viewerId ? 'You' : m.quote.alias, text: m.quote.text } : null,
     reactions: reactionsSummary(m.reactions, viewerId) };
 }
@@ -979,7 +990,7 @@ app.get('/api/inbox', requireAuth, (req, res) => {
     const last = msgs[msgs.length - 1];
     conversations.push({
       user: Object.assign(publicProfile(other, req.user), { online: isUserOnline(otherId) }),
-      lastMessage: { body: last.body, at: last.at, mine: last.fromId === me },
+      lastMessage: { body: last.type === 'voice' ? '🎤 Voice message' : last.body, at: last.at, mine: last.fromId === me },
       unread: msgs.filter(m => m.toId === me && !m.readAt).length,
       updatedAt: last.at,
       blocked: isBlocked(me, otherId),
@@ -1032,8 +1043,15 @@ app.post('/api/inbox/:username', requireAuth, async (req, res) => {
         premiumRequired: true,
       });
     }
-    const body = clean((req.body || {}).body, 1000);
+    const type = (req.body || {}).type === 'voice' ? 'voice' : 'text';
+    const body = clean((req.body || {}).body, type === 'voice' ? VOICE_MAX_B64 + 100 : 1000);
     if (!body) return res.status(400).json({ error: 'Write a message first.' });
+    let duration = null;
+    if (type === 'voice') {
+      const v = validateVoice(body, (req.body || {}).duration);
+      if (v.error) return res.status(400).json({ error: v.error });
+      duration = v.duration;
+    }
     let quote = null;
     const replyTo = clean((req.body || {}).replyTo, 60);
     if (replyTo) {
@@ -1042,10 +1060,10 @@ app.post('/api/inbox/:username', requireAuth, async (req, res) => {
       const qAuthor = get('users', q.fromId);
       quote = { id: q._id, fromId: q.fromId,
         alias: qAuthor ? (qAuthor.displayName || qAuthor.username) : 'Friend',
-        text: quoteSnippet('text', q.body) };
+        text: quoteSnippet(q.type || 'text', q.body) };
     }
     const msg = { _id: uid(), threadId: dmThreadId(me._id, target._id),
-      fromId: me._id, toId: target._id, body, at: now(), readAt: null, quote, reactions: {} };
+      fromId: me._id, toId: target._id, type, body, duration, at: now(), readAt: null, quote, reactions: {} };
     await put('dm_messages', msg);
     usageFor(me._id).messages += 1;
     await put('usage', usageFor(me._id));
@@ -1053,8 +1071,10 @@ app.post('/api/inbox/:username', requireAuth, async (req, res) => {
       message: dmPublic(msg, target._id),
       from: publicProfile(me, target),
     });
-    const detection = detectAbuse(body);
-    if (detection.flagged) await flagMessage(me, target, body, detection, 'direct inbox');
+    if (type === 'text') {
+      const detection = detectAbuse(body);
+      if (detection.flagged) await flagMessage(me, target, body, detection, 'direct inbox');
+    }
     res.json({ ok: true, message: dmPublic(msg, me._id) });
   } catch (e) { console.error(e); res.status(500).json({ error: 'Message failed. Please retry.' }); }
 });
@@ -1093,7 +1113,7 @@ app.post('/api/inbox/:username/report', requireAuth, async (req, res) => {
     reason: clean((req.body || {}).reason, 80) || 'Inappropriate behaviour',
     details: clean((req.body || {}).details, 1000),
     mode: 'dm',
-    messages: msgs.map(m => ({ from: nameOf(m.fromId), type: 'text', body: m.body.slice(0, 500), at: m.at })),
+    messages: msgs.map(m => ({ from: nameOf(m.fromId), type: m.type || 'text', body: m.type === 'voice' ? '[voice message ' + (m.duration || '?') + 's]' : m.body.slice(0, 500), at: m.at })),
     status: 'open', createdAt: now(),
   };
   await put('reports', report);
@@ -1303,7 +1323,7 @@ app.get('*', (req, res) => {
 
 /* ---------------- real-time matchmaking & chat ---------------- */
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 1.5e6, cors: { origin: APP_URL || false } });
+const io = new Server(server, { maxHttpBufferSize: 2.6e6, cors: { origin: APP_URL || false } });
 const queue = [];           // waiting entries {socket, user, mode, prefs, joinedAt}
 const rooms = new Map();    // roomId -> {id, mode, members:[socket], messages:[]}
 
@@ -1464,7 +1484,7 @@ function channelPresence(slug) {
 function channelPublicMessage(m, viewerId) {
   /* Only alias + body + time leave the server — no user id/username/code. */
   const author = get('users', m.userId);
-  return { id: m._id, channel: m.channel, alias: m.alias, body: m.body,
+  return { id: m._id, channel: m.channel, alias: m.alias, type: m.type || 'text', body: m.body, duration: m.duration || null,
     at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId,
     avatar: m.avatar || (author ? animeAvatar(author) : ANIME_AVATARS[0]),
     online: isUserOnline(m.userId), ...(author ? countryInfo(author) : { country: '', countryCode: '', flag: '' }),
@@ -1602,8 +1622,8 @@ io.on('connection', socket => {
       const usage = usageFor(fresh._id);
       if (overLimit(usage.messages, limitsFor(fresh).messages))
         return socket.emit('limitReached', { message: 'You have reached your daily chat limit.', vip: isVip(fresh) });
-      const type = ['text', 'sticker', 'gif', 'image'].includes(payload && payload.type) ? payload.type : 'text';
-      let body = clean(payload && payload.body, type === 'image' ? 900000 : 1000);
+      const type = ['text', 'sticker', 'gif', 'image', 'voice'].includes(payload && payload.type) ? payload.type : 'text';
+      let body = clean(payload && payload.body, type === 'voice' ? VOICE_MAX_B64 + 100 : type === 'image' ? 900000 : 1000);
       if (type === 'text' && !body) return;
       if (type === 'sticker') {
         if (body.startsWith('vip-') && !isVip(fresh))
@@ -1614,6 +1634,12 @@ io.on('connection', socket => {
         return socket.emit('chatError', { message: 'Only PNG/JPG/WebP/GIF images are allowed.' });
       if (type === 'gif' && !/^https:\/\/[^\s]+$/.test(body))
         return socket.emit('chatError', { message: 'Invalid GIF.' });
+      let duration = null;
+      if (type === 'voice') {
+        const v = validateVoice(body, payload && payload.duration);
+        if (v.error) return socket.emit('chatError', { message: v.error });
+        duration = v.duration;
+      }
       const clientId = clean(payload && payload.clientId, 60);
       let quote = null;
       const replyTo = clean(payload && payload.replyTo, 60);
@@ -1624,13 +1650,13 @@ io.on('connection', socket => {
       }
       const msg = {
         id: /^[a-zA-Z0-9-]{4,60}$/.test(clientId) ? clientId : uid(),
-        from: socket.data.alias || 'Stranger', type, body, at: now(), quote,
+        from: socket.data.alias || 'Stranger', type, body, duration, at: now(), quote,
         reactions: { counts: {}, mine: null },
       };
       room.chatMsgs.set(msg.id, { id: msg.id, alias: msg.from,
         text: quoteSnippet(type, body), reactions: {} });
       if (room.chatMsgs.size > 200) room.chatMsgs.delete(room.chatMsgs.keys().next().value);
-      room.messages.push({ from: user.username, type, body: type === 'image' ? '[image]' : body.slice(0, 500), at: msg.at });
+      room.messages.push({ from: user.username, type, body: type === 'image' ? '[image]' : type === 'voice' ? '[voice message ' + duration + 's]' : body.slice(0, 500), at: msg.at });
       if (room.messages.length > 30) room.messages.shift();
       usage.messages += 1;
       await put('usage', usage);
@@ -1786,13 +1812,20 @@ io.on('connection', socket => {
       }
       const err = channelAccessError();
       if (err) { socket.emit('chatError', { message: err }); return ack({ ok: false, error: err }); }
+      const type = (payload && payload.type) === 'voice' ? 'voice' : 'text';
       const raw = String((payload && payload.body) || '');
-      if (raw.trim().length > CHANNEL_MAX_LENGTH) {
+      if (type === 'text' && raw.trim().length > CHANNEL_MAX_LENGTH) {
         const e = 'Message too long (max ' + CHANNEL_MAX_LENGTH + ' characters).';
         socket.emit('chatError', { message: e }); return ack({ ok: false, error: e });
       }
-      const body = clean(raw, CHANNEL_MAX_LENGTH);
+      const body = clean(raw, type === 'voice' ? VOICE_MAX_B64 + 100 : CHANNEL_MAX_LENGTH);
       if (!body) return ack({ ok: false, error: 'Write a message first.' });
+      let duration = null;
+      if (type === 'voice') {
+        const v = validateVoice(body, payload && payload.duration);
+        if (v.error) { socket.emit('chatError', { message: v.error }); return ack({ ok: false, error: v.error }); }
+        duration = v.duration;
+      }
       const lastAt = socket.data.lastChannelPostAt || 0;
       if (now() - lastAt < CHANNEL_MIN_INTERVAL_MS || !rateLimit('channel:' + user._id, 30, 60 * 1000)) {
         const e = 'Slow down — anti-spam limit reached.';
@@ -1805,12 +1838,12 @@ io.on('connection', socket => {
         const q = get('channel_messages', replyTo);
         if (!q || q.channel !== channel.slug)
           return ack({ ok: false, error: 'That message is not in this channel.' });
-        quote = { id: q._id, alias: q.alias, text: quoteSnippet('text', q.body) };
+        quote = { id: q._id, alias: q.alias, text: quoteSnippet(q.type || 'text', q.body) };
       }
       const fresh = get('users', user._id) || user;
       const msg = { _id: uid(), channel: channel.slug, userId: fresh._id,
         username: fresh.username, alias: socket.data.channelAlias || channelAlias(fresh, channel.slug),
-        body, at: now(), vip: isVip(fresh), quote, reactions: {} };
+        type, body, duration, at: now(), vip: isVip(fresh), quote, reactions: {} };
       await put('channel_messages', msg);
       /* keep storage bounded: prune oldest beyond the keep limit */
       const mine = all('channel_messages').filter(m => m.channel === channel.slug)
@@ -1824,8 +1857,10 @@ io.on('connection', socket => {
           s.emit('channelMessage', channelPublicMessage(msg, s.data.user && s.data.user._id));
       });
       ack({ ok: true, message: channelPublicMessage(msg, fresh._id) });
-      const detection = detectAbuse(body);
-      if (detection.flagged) await flagMessage(fresh, null, body, detection, 'channel #' + channel.slug);
+      if (type === 'text') {
+        const detection = detectAbuse(body);
+        if (detection.flagged) await flagMessage(fresh, null, body, detection, 'channel #' + channel.slug);
+      }
     } catch (e) { console.error(e); ack({ ok: false, error: 'Message failed. Please retry.' }); }
   });
   socket.on('channelReaction', async (payload, cb) => {
@@ -1864,7 +1899,7 @@ io.on('connection', socket => {
         return ack({ ok: false, error: 'Too many reports.' });
       const snapshot = all('channel_messages').filter(m => m.channel === msg.channel && m.at <= msg.at)
         .sort((a, b) => a.at - b.at).slice(-10)
-        .map(m => ({ from: m.username, type: 'text', body: m.body.slice(0, 500), at: m.at }));
+        .map(m => ({ from: m.username, type: m.type || 'text', body: m.type === 'voice' ? '[voice message ' + (m.duration || '?') + 's]' : m.body.slice(0, 500), at: m.at }));
       const report = {
         _id: uid(), reporterId: user._id, reporter: user.username,
         reportedId: msg.userId, reported: msg.username,
@@ -1877,7 +1912,7 @@ io.on('connection', socket => {
       tgAlert('🚩 REPORT FILED (channel #' + msg.channel + ')\nReporter: @' + report.reporter +
         '\nReported: @' + report.reported + ' (as ' + msg.alias + ')' +
         '\nReason: ' + report.reason + (report.details ? '\nDetails: ' + report.details : '') +
-        '\nMessage: ' + msg.body.slice(0, 300) + '\nBan with: #ban ' + report.reported);
+        '\nMessage: ' + (msg.type === 'voice' ? '[voice message]' : msg.body.slice(0, 300)) + '\nBan with: #ban ' + report.reported);
       socket.emit('reported', { ok: true });
       ack({ ok: true });
     } catch (e) { console.error(e); ack({ ok: false, error: 'Report failed. Please retry.' }); }
