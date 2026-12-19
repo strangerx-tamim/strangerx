@@ -6,8 +6,9 @@ const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&a
 const state = {
   user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 0, vipDailyConnections: 0 },
   socket: null,
-  chat: { status: 'idle', partner: null, roomId: null, msgs: [], typing: false, prefs: null },
-  inbox: { conversations: [], unread: 0, threadUser: null, messages: [], canSend: false, blocked: false, typing: false },
+  online: null,
+  chat: { status: 'idle', partner: null, partnerOnline: false, roomId: null, msgs: [], typing: false, prefs: null },
+  inbox: { conversations: [], unread: 0, threadUser: null, threadOnline: false, messages: [], canSend: false, blocked: false, typing: false },
   channels: { list: [], current: null, info: null, alias: '', messages: [], presence: 0, typingAlias: '' },
 };
 const ui = Object.assign({ theme: 'dark', wallpaper: 'none', font: 16, sound: true, notifications: false },
@@ -107,22 +108,39 @@ function avatarHtml(p, size) {
   return '<div class="avatar-fallback ' + size + '">' + letter + '</div>';
 }
 const premiumBadge = p => (p && p.vip) ? '<span class="premium-badge">👑 Premium</span>' : '';
+/* Real presence only — counts/dots come from live server sockets. */
+const presenceDot = online => '<span class="presence-dot ' + (online ? 'on' : 'off') + '" title="' + (online ? 'Online' : 'Offline') + '"></span>';
+const presenceLabel = online => '<span class="presence-label ' + (online ? 'on' : 'off') + '">' + presenceDot(online) + (online ? 'Online' : 'Offline') + '</span>';
+function onlinePillHtml() {
+  const n = state.online;
+  return '<div class="online-pill" data-online-pill>' + presenceDot(n > 0) +
+    '<span>' + (n == null ? 'Checking who is online…' : n === 0 ? 'No one online yet — be the first' :
+      n + (n === 1 ? ' person' : ' people') + ' online now') + '</span></div>';
+}
+function updateOnlinePills() {
+  $$('[data-online-pill]').forEach(el => { el.outerHTML = onlinePillHtml(); });
+}
+async function fetchPresence() {
+  try { const d = await api('/api/presence'); state.online = d.online; updateOnlinePills(); }
+  catch (e) { /* keep last real value */ }
+}
+setInterval(fetchPresence, 15000);
 const fmtDate = ts => ts ? new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
 const fmtTime = ts => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
 function renderChrome(route) {
   const u = state.user;
   const links =
-      '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '">💬 Chat</a>' +
-      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '">📢 Channels</a>' +
-      '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '">🤝 Friends' +
+      '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '">Chat</a>' +
+      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '">Channels</a>' +
+      '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '">Friends' +
         (state.inbox.unread ? ' <span class="pill pill-gold">' + state.inbox.unread + '</span>' : '') + '</a>' +
-      '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '">👑 Premium</a>' +
+      '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '">Premium</a>' +
       '<a href="#/safety">Safety</a>' +
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">🛡️ Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '⚙️ Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219g" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD<small>MEET · CHAT · CONNECT</small></span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219h" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -138,7 +156,7 @@ function renderChrome(route) {
   else ann.classList.add('hidden');
   $('#bottomnav').innerHTML =
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>💬</span>Chat</a>' +
-      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '"><span>📢</span>Channels</a>' +
+      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '"><span>#</span>Channels</a>' +
       '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>🤝</span>Friends' +
         (state.inbox.unread ? ' (' + state.inbox.unread + ')' : '') + '</a>' +
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>👑</span>Premium</a>';
@@ -149,10 +167,32 @@ function connectSocket() {
   if (!state.user) return;
   const socket = io({ transports: ['websocket', 'polling'], auth: { deviceId: deviceId() } });
   state.socket = socket;
+  socket.on('presence', d => { state.online = d.online; updateOnlinePills(); });
+  socket.on('partnerPresence', d => {
+    state.chat.partnerOnline = !!d.online;
+    const el = $('#partner-presence'); if (el) el.innerHTML = presenceLabel(state.chat.partnerOnline);
+    const dot = $('#partner-dot'); if (dot) dot.outerHTML = '<span id="partner-dot">' + presenceDot(state.chat.partnerOnline) + '</span>';
+  });
+  socket.on('friendPresence', d => {
+    if (route() === 'inbox/' + d.username) {
+      state.inbox.threadOnline = !!d.online;
+      const el = $('#dm-presence'); if (el) el.innerHTML = presenceLabel(state.inbox.threadOnline);
+    }
+    $$('[data-friend-presence]').forEach(el => {
+      if (el.dataset.friendPresence === d.username) el.innerHTML = presenceLabel(!!d.online);
+    });
+  });
+  socket.on('channelMemberPresence', d => {
+    if (state.channels.current !== d.channel) return;
+    state.channels.messages.forEach(m => { if (m.alias === d.alias) m.online = !!d.online; });
+    $$('[data-alias-dot]').forEach(el => {
+      if (el.dataset.aliasDot === d.alias) el.innerHTML = presenceDot(!!d.online);
+    });
+  });
   socket.on('searching', () => { state.chat.status = 'searching'; if (isChatRoute()) render(); });
   socket.on('searchCancelled', () => { state.chat.status = 'idle'; if (isChatRoute()) render(); });
   socket.on('matched', d => {
-    state.chat.status = 'matched'; state.chat.partner = d.partner; state.chat.roomId = d.roomId;
+    state.chat.status = 'matched'; state.chat.partner = d.partner; state.chat.partnerOnline = true; state.chat.roomId = d.roomId;
     state.chat.msgs = []; state.chat.typing = false;
     if (state.user && d.usage) state.user.usage = Object.assign({}, state.user.usage, { connections: d.usage.connections });
     toast('🎉 Connected with ' + d.partner.displayName + '!');
@@ -160,7 +200,7 @@ function connectSocket() {
     if (isChatRoute()) render();
   });
   socket.on('partnerLeft', d => {
-    state.chat.status = 'left'; state.chat.typing = false;
+    state.chat.status = 'left'; state.chat.typing = false; state.chat.partnerOnline = false;
     toast(d.reason || 'Stranger disconnected.');
     if (isChatRoute()) render();
   });
@@ -203,7 +243,7 @@ function connectSocket() {
   socket.on('friendAdded', d => toast('🤝 Friends! Find them anytime in the Friends inbox.'));
   socket.on('chatError', d => toast('⚠️ ' + d.message));
   socket.on('reported', () => toast('🛡️ Report sent. Our team will review it. Thank you.'));
-  socket.on('blocked', () => { state.chat.status = 'left'; toast('🚫 Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
+  socket.on('blocked', () => { state.chat.status = 'left'; state.chat.partnerOnline = false; toast('🚫 Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
   socket.on('requeue', d => { findStranger(d.prefs); });
   socket.on('channelJoined', d => {
     if (state.channels.current !== d.channel.slug) return;
@@ -220,7 +260,7 @@ function connectSocket() {
     if (state.channels.current === d.channel) {
       state.channels.presence = d.presence;
       const el = $('#channel-presence');
-      if (el) el.textContent = presenceText(d.presence);
+      if (el) el.innerHTML = presenceDot(d.presence > 0) + esc(presenceText(d.presence));
     }
     const item = state.channels.list.find(c => c.slug === d.channel);
     if (item) item.presence = d.presence;
@@ -301,17 +341,16 @@ function guestFormHtml() {
   const g = guestStore();
   const u = state.user;
   const scope = g.countryScope || 'bd';
-  return '<div class="card form-card wide" style="margin:18px auto"><div id="form-msg"></div>' +
+  return '<div class="card form-card wide setup-card"><div id="form-msg"></div>' + onlinePillHtml() +
     '<div class="row2"><label class="field">Match with<select id="guest-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
     '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>🌍 Worldwide</option></select></label>' +
     '<label class="field">My country<select id="guest-country">' + options(COUNTRIES, (u && u.country) || g.country || 'Bangladesh') + '</select></label></div>' +
     '<label class="check"><input type="checkbox" id="guest-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
-    '<div class="hero-cta" style="margin-top:8px">' +
-    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button></div>' +
-    '<p class="center mt muted">⚡ Instant matching with a real stranger — no fake profiles, ever. ' +
-    'In chat you appear under a hidden codename that changes every match.</p></div>';
+    '<div class="center" style="margin-top:6px">' +
+    '<button id="start-text" class="btn btn-primary btn-block" style="font-size:16.5px;padding:16px">💬 Start chatting</button></div>' +
+    '<p class="center muted setup-note">Hidden codename · No fake profiles · Unlimited</p></div>';
 }
 function readGuestForm() {
   if (!($('#guest-18') && $('#guest-18').checked)) {
@@ -341,29 +380,15 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><h1>Talk to one random stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
-    '<p class="sub">Instant random text chat. Unlimited for everyone. 18+ only.</p>' +
-    '<span class="age-badge">🔞 18+ ONLY</span></section>' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219h" alt="AnonChatBD logo">' +
+    '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
+    '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
-    '<div class="grid grid-3">' +
-    feature('⚡', 'Instant Matchmaking', 'One tap and you are talking to a real stranger — no account, no profile to complete.') +
-    feature('🎭', 'Stay Anonymous', 'A hidden codename in every chat. Only Premium members can view what your privacy settings allow.') +
-    feature('🇧🇩', 'Bangladesh or Worldwide', 'Match only with people in Bangladesh, or open it up to strangers anywhere in the world.') +
-    feature('📢', 'Group Channels', 'Discord-style group channels — #general, #gaming, #movies, #anime, #sports and more. Everyone can enter and group-chat under a hidden codename.') +
-    feature('👑', 'Premium Experience', 'Chat is unlimited for everyone. Premium unlocks clear photos/profiles, priority matching and exclusive stickers.') +
-    feature('🤝', 'Friends', 'Great chat? Both sides agree and you can talk again later in your Friends inbox.') +
-    feature('🛡️', 'Safety First', 'Report and block in one tap, abuse filtering, and bans that stick to device and IP.') +
-    '</div>' +
-    '<div class="premium-banner"><div style="font-size:52px">👑</div><h2>AnonChatBD Premium</h2>' +
-    '<p>Chat is unlimited for everyone, free or Premium. Premium adds clear profile viewing, priority matchmaking, exclusive stickers and a Premium badge.</p>' +
-    '<a class="btn btn-gold" href="#/premium">Buy Now Premium</a></div>' +
-    '<h2 class="section-title">Private by design</h2><p class="section-sub">Random chats are not stored permanently. ' +
-    'Only reports you send (with a short snapshot for moderators) and security records are kept. ' +
-    'Read our <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a> and <a href="#/safety" style="color:var(--blue)">Safety Center</a>.</p>' +
-    footerHtml();
-  function feature(icon, title, text) {
-    return '<div class="card"><div class="icon">' + icon + '</div><h3>' + title + '</h3><p>' + text + '</p></div>';
-  }
+    '<div class="mini-features">' +
+    '<a href="#/channels"><b># Channels</b><span>#gaming · #anime · #movies + more</span></a>' +
+    '<a href="#/inbox"><b>🤝 Friends</b><span>Keep chatting with people you click with</span></a>' +
+    '<a href="#/safety"><b>🛡️ Safety</b><span>Report & block in one tap</span></a>' +
+    '</div>' + footerHtml();
 }
 const COUNTRIES = ['Bangladesh', 'India', 'Pakistan', 'United States', 'United Kingdom', 'Canada', 'Australia', 'Germany', 'France', 'Brazil', 'Indonesia', 'Philippines', 'Nepal', 'Sri Lanka', 'United Arab Emirates', 'Saudi Arabia', 'Malaysia', 'Singapore', 'Japan', 'South Korea', 'Other'];
 const LANGUAGES = ['Bangla', 'English', 'Hindi', 'Urdu', 'Spanish', 'Arabic', 'French', 'German', 'Portuguese', 'Indonesian', 'Other'];
@@ -436,12 +461,11 @@ function prefsFormHtml() {
   const p = JSON.parse(localStorage.getItem('sx_prefs') || '{}');
   const g = guestStore();
   const scope = p.countryScope || g.countryScope || 'bd';
-  return '<div class="card form-card wide"><h1>💬 Random Chat</h1>' +
-    '<p class="muted">One tap and you are matched instantly with a real stranger who is online right now. No fake profiles, ever.</p>' +
+  return '<div class="card form-card wide setup-card"><h1>Random Chat</h1>' + onlinePillHtml() +
     '<label class="field">Match with<select id="pref-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
     '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>🌍 Worldwide</option></select></label>' +
-    '<p class="muted mb">🕵️ In random chat you appear under a hidden codename (like “Silent Fox #4821”) that changes every match — your real name stays hidden. Only Premium members can view privacy-allowed profiles. No signup — just talk.</p>' +
+    '<p class="muted mb">You appear under a hidden codename that changes every match.</p>' +
     '<div class="row2"><label class="field">Preferred country<select id="pref-country">' + options(COUNTRIES, p.country, 'Any country') + '</select></label>' +
     '<label class="field">Preferred language<select id="pref-language">' + options(LANGUAGES, p.language, 'Any language') + '</select></label></div>' +
     '<label class="field">Shared interests (comma separated)<input id="pref-interests" value="' + esc((p.interests || []).join(', ')) + '" placeholder="Anime, Gaming, Music"></label>' +
@@ -462,21 +486,23 @@ function readPrefs() {
 function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
     '💬</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
-    '<p class="muted mt">Finding someone for you… Hang tight — good conversations are worth a few seconds.</p>' +
+    '<p class="muted mt">Finding someone for you…</p>' + onlinePillHtml() +
     '<p class="mt"><button class="btn btn-ghost" id="cancel-search">Cancel</button></p></div>';
 }
 function leftHtml() {
+  const p = state.chat.partner || {};
   return '<div class="card searching" style="max-width:620px;margin:auto"><div style="font-size:60px">👋</div>' +
     '<h2 style="font-size:26px;font-weight:900">Stranger disconnected</h2>' +
-    '<p class="muted mt">That conversation ended. Ready to meet someone new?</p>' +
+    '<p class="mt">' + presenceLabel(false) + (p.alias ? ' <span class="muted">' + esc(p.alias) + ' is offline</span>' : '') + '</p>' +
+    '<p class="muted mt">That conversation ended. Ready to meet someone new?</p>' + onlinePillHtml() +
     '<p class="mt"><button class="btn btn-primary" id="find-again" style="font-size:16px;padding:16px 32px">⚡ Find next stranger</button></p></div>';
 }
 function chatHeadHtml() {
   const p = state.chat.partner || {};
-  return '<div class="chat-head"><button class="icon-btn" id="partner-profile" title="View profile" style="width:auto;height:auto;border:0;background:none;padding:0">' +
-    avatarHtml(p, 'sm') + '</button>' +
-    '<div class="who"><b>' + esc(p.alias || p.displayName || 'Stranger') + ' ' + premiumBadge(p) + (p.locked ? '<span class="pill pill-gold">🔒 Profile locked</span>' : '') + '</b>' +
-    '<span>' + (p.locked ? 'Hidden codename · Premium unlocks profile viewing' : esc([(p.profile && p.profile.country), (p.profile && p.profile.language)].filter(Boolean).join(' · ') || 'Anonymous stranger')) + '</span></div>' +
+  return '<div class="chat-head"><button class="icon-btn avatar-wrap" id="partner-profile" title="View profile">' +
+    avatarHtml(p, 'sm') + '<span id="partner-dot">' + presenceDot(state.chat.partnerOnline) + '</span></button>' +
+    '<div class="who"><b>' + esc(p.alias || p.displayName || 'Stranger') + ' ' + premiumBadge(p) + '</b>' +
+    '<span id="partner-presence">' + presenceLabel(state.chat.partnerOnline) + '</span></div>' +
     '<button class="icon-btn" id="friend-btn" title="Add as friend (both must agree)">🤝</button>' +
     '<button class="icon-btn" id="chat-settings-btn" title="Chat settings">⚙️</button>' +
     '<button class="icon-btn" id="report-btn" title="Report">🚩</button>' +
@@ -592,7 +618,7 @@ function bindChatCommon() {
   const disc = $('#disconnect-btn');
   if (disc) disc.addEventListener('click', () => {
     state.socket.emit('disconnectChat');
-    state.chat.status = 'idle'; state.chat.partner = null;
+    state.chat.status = 'idle'; state.chat.partner = null; state.chat.partnerOnline = false;
     render();
   });
   const report = $('#report-btn');
@@ -918,9 +944,8 @@ async function loadInboxUnread() {
   } catch (e) { /* offline */ }
 }
 function viewInbox() {
-  return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">🤝 Friends</h1>' +
-    '<p class="muted mb">Friends are added by mutual consent during a random chat — tap 🤝 in chat and both sides agree. ' +
-    'Then you can message each other here anytime, free. Premium members can also message specific users first.</p>' +
+  return '<h1 class="page-title">Friends</h1>' +
+    '<p class="muted mb">Added by mutual consent in random chat. Message anytime, free.</p>' +
     '<div id="inbox-list"><p class="muted">Loading friends…</p></div>';
 }
 async function bindInbox() {
@@ -933,6 +958,7 @@ async function bindInbox() {
     list.innerHTML = d.conversations.length ? d.conversations.map(c =>
       '<a class="card dm-row" href="#/inbox/' + esc(c.user.username) + '">' + avatarHtml(c.user, 'sm') +
       '<span class="dm-main"><b>' + esc(c.user.displayName) + ' ' + premiumBadge(c.user) + '</b>' +
+      '<span data-friend-presence="' + esc(c.user.username) + '">' + presenceLabel(!!c.user.online) + '</span>' +
       '<span class="muted dm-last">' + (c.lastMessage.mine ? 'You: ' : '') + esc(c.lastMessage.body) + '</span></span>' +
       '<span class="dm-side"><span class="muted" style="font-size:12px">' + fmtDate(c.updatedAt) + '</span>' +
       (c.unread ? '<span class="pill pill-gold">' + c.unread + ' new</span>' : '') +
@@ -965,7 +991,7 @@ function renderDmTyping() {
 function viewDmThread(username) {
   return '<div class="chat-shell"><div class="chat-head">' +
     '<a class="icon-btn" href="#/inbox" title="Back to inbox" style="text-decoration:none">←</a>' +
-    '<div class="who"><b id="dm-title">' + esc(username) + '</b><span id="dm-subtitle">Friends inbox</span></div>' +
+    '<div class="who"><b id="dm-title">' + esc(username) + '</b><span id="dm-presence">' + presenceLabel(false) + '</span></div>' +
     '<button class="icon-btn" id="dm-report-btn" title="Report">🚩</button>' +
     '<button class="icon-btn" id="dm-block-btn" title="Block">🚫</button></div>' +
     '<div class="messages" id="dm-messages"><div class="sys-msg">Loading…</div></div>' +
@@ -982,8 +1008,8 @@ async function bindDmThread(username) {
     state.inbox.blocked = d.blocked;
     $('#dm-title').innerHTML = esc(d.user.displayName) + ' ' + premiumBadge(d.user) +
       (d.user.locked ? ' <span class="pill pill-gold">🔒 Profile locked</span>' : '');
-    $('#dm-subtitle').textContent = d.user.username +
-      (d.user.locked ? ' · Premium unlocks profile viewing' : (d.user.country ? ' · ' + d.user.country : ''));
+    state.inbox.threadOnline = !!d.user.online;
+    $('#dm-presence').innerHTML = presenceLabel(state.inbox.threadOnline);
     box.innerHTML = d.messages.length
       ? d.messages.map(m => dmMsgHtml(m, m.mine)).join('')
       : '<div class="sys-msg">🤝 Say hi to ' + esc(d.user.displayName) + '!</div>';
@@ -1056,12 +1082,11 @@ async function bindDmThread(username) {
 
 /* ---------------- public channels (Discord-style group chat) ---------------- */
 function presenceText(n) {
-  return n > 0 ? '🟢 ' + n + (n === 1 ? ' person' : ' people') + ' here now' : 'Be the first one here';
+  return n > 0 ? n + (n === 1 ? ' person' : ' people') + ' online here' : 'No one here yet — be the first';
 }
 function viewChannels() {
-  return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">📢 Channels</h1>' +
-    '<p class="muted mb">Group chat like Discord — pick a channel and talk with everyone inside. ' +
-    'You appear under a hidden codename, never your real name. 18+ only · be kind · no spam.</p>' +
+  return '<h1 class="page-title">Channels</h1>' +
+    '<p class="muted mb">Group chat under a hidden codename. 18+ · be kind · no spam.</p>' + onlinePillHtml() +
     '<div id="channel-list"><p class="muted">Loading channels…</p></div>' + footerHtml();
 }
 async function bindChannels() {
@@ -1073,7 +1098,7 @@ async function bindChannels() {
       '<a class="card channel-card" href="#/channels/' + esc(c.slug) + '">' +
       '<div class="icon">' + esc(c.icon) + '</div>' +
       '<h3>#' + esc(c.name) + '</h3><p>' + esc(c.description) + '</p>' +
-      '<p class="channel-presence">' + esc(presenceText(c.presence)) + '</p></a>').join('') + '</div>';
+      '<p class="channel-presence">' + presenceDot(c.presence > 0) + esc(presenceText(c.presence)) + '</p></a>').join('') + '</div>';
   } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
 }
 function viewChannelGate(slug) {
@@ -1098,7 +1123,8 @@ function bindChannelGate(slug) {
 function channelMsgHtml(m) {
   const initial = esc((m.alias || '?').slice(0, 1).toUpperCase());
   return '<div class="channel-msg' + (m.mine ? ' mine' : '') + '" data-cmid="' + esc(m.id) + '">' +
-    '<div class="avatar-fallback sm">' + initial + '</div>' +
+    '<div class="avatar-wrap"><div class="avatar-fallback sm">' + initial + '</div>' +
+    '<span data-alias-dot="' + esc(m.alias) + '">' + presenceDot(!!m.online) + '</span></div>' +
     '<div class="channel-msg-main"><div class="channel-msg-head"><b>' + esc(m.alias) + '</b>' +
     (m.vip ? ' <span class="premium-badge">👑 Premium</span>' : '') +
     (m.mine ? ' <span class="pill pill-grey">You</span>' : '') +
@@ -1150,7 +1176,7 @@ function viewChannel(slug) {
   return '<div class="chat-shell"><div class="chat-head">' +
     '<a class="icon-btn" href="#/channels" title="All channels" style="text-decoration:none">←</a>' +
     '<div class="who"><b>' + (info ? esc(info.icon) + ' #' + esc(info.name) : '#' + esc(slug)) + '</b>' +
-    '<span id="channel-presence">' + esc(presenceText(state.channels.current === slug ? state.channels.presence : 0)) + '</span></div>' +
+    '<span id="channel-presence">' + presenceDot((state.channels.current === slug ? state.channels.presence : 0) > 0) + esc(presenceText(state.channels.current === slug ? state.channels.presence : 0)) + '</span></div>' +
     '<a class="btn btn-ghost btn-sm" href="#/chat">💬 Random chat</a></div>' +
     '<div class="messages channel-messages" id="channel-messages">' +
     '<div class="sys-msg">📢 Welcome to #' + esc(slug) + ' — group chat for everyone. You are ' +
@@ -1558,5 +1584,6 @@ window.addEventListener('hashchange', render);
       try { await ensureGuest({}); } catch (err) { state.user = null; }
     }
   }
+  fetchPresence();
   render();
 })();
