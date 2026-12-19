@@ -90,7 +90,7 @@ function premiumModal(message) {
   showModal(
     '<div class="crown">👑</div><h2>Unlock the Full Stranger Experience</h2>' +
     (message ? '<p><strong style="color:#fbbf24">' + esc(message) + '</strong></p>' : '') +
-    '<p>🔒 Unlock this benefit with Premium — see clear profile pictures and profiles, message specific users, get priority matchmaking, exclusive stickers, and the Premium badge. Chat stays unlimited for everyone.</p>' +
+    '<p>🔒 Unlock this benefit with Premium — send friend requests, message specific users, get priority matchmaking, exclusive stickers, and the Premium badge. Chat stays unlimited for everyone.</p>' +
     (tg
       ? '<a class="btn btn-gold btn-block" target="_blank" rel="noopener" href="' + esc(tg) + '">✈️ Buy Now Premium</a>'
       : '<a class="btn btn-gold btn-block" href="#/premium" onclick="closeModal()">Buy Now Premium</a>') +
@@ -103,7 +103,7 @@ window.closeModal = closeModal;
 
 function avatarHtml(p, size) {
   size = size || '';
-  if (p && p.avatar) return '<img class="avatar ' + size + ((p.locked || p.avatarBlurred) ? ' locked-avatar' : '') + '" src="' + esc(p.avatar) + '" alt="">';
+  if (p && p.avatar) return '<img class="avatar ' + size + '" src="' + esc(p.avatar) + '" alt="">';
   const letter = esc(((p && (p.displayName || p.username)) || '?').slice(0, 1).toUpperCase());
   return '<div class="avatar-fallback ' + size + '">' + letter + '</div>';
 }
@@ -230,7 +230,7 @@ function connectSocket() {
     premiumModal(d.message || 'You have reached your daily chat limit.');
     if (isChatRoute()) render();
   });
-  socket.on('premiumRequired', () => premiumModal('That is a Premium-only feature.'));
+  socket.on('premiumRequired', d => premiumModal((d && d.message) || 'That is a Premium-only feature.'));
   socket.on('friendRequestSent', () => toast('🤝 Friend request sent — if they accept, you can chat again in Friends.'));
   socket.on('friendRequestReceived', d => {
     showModal('<div class="crown">🤝</div><h2>Friend request</h2><p><b>' + esc(d.alias || 'Stranger') +
@@ -350,7 +350,7 @@ function guestFormHtml() {
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="center" style="margin-top:6px">' +
     '<button id="start-text" class="btn btn-primary btn-block" style="font-size:16.5px;padding:16px">💬 Start chatting</button></div>' +
-    '<p class="center muted setup-note">Hidden codename · No fake profiles · Unlimited</p></div>';
+    '<p class="center muted setup-note">Hidden codename · Random anime avatar · Unlimited</p></div>';
 }
 function readGuestForm() {
   if (!($('#guest-18') && $('#guest-18').checked)) {
@@ -499,11 +499,11 @@ function leftHtml() {
 }
 function chatHeadHtml() {
   const p = state.chat.partner || {};
-  return '<div class="chat-head"><button class="icon-btn avatar-wrap" id="partner-profile" title="View profile">' +
-    avatarHtml(p, 'sm') + '<span id="partner-dot">' + presenceDot(state.chat.partnerOnline) + '</span></button>' +
+  return '<div class="chat-head"><div class="avatar-wrap">' +
+    avatarHtml(p, 'sm') + '<span id="partner-dot">' + presenceDot(state.chat.partnerOnline) + '</span></div>' +
     '<div class="who"><b>' + esc(p.alias || p.displayName || 'Stranger') + ' ' + premiumBadge(p) + '</b>' +
     '<span id="partner-presence">' + presenceLabel(state.chat.partnerOnline) + '</span></div>' +
-    '<button class="icon-btn" id="friend-btn" title="Add as friend (both must agree)">🤝</button>' +
+    '<button class="icon-btn" id="friend-btn" title="Send friend request (Premium)">🤝</button>' +
     '<button class="icon-btn" id="chat-settings-btn" title="Chat settings">⚙️</button>' +
     '<button class="icon-btn" id="report-btn" title="Report">🚩</button>' +
     '<button class="icon-btn" id="block-btn" title="Block">🚫</button></div>';
@@ -642,30 +642,14 @@ function bindChatCommon() {
       '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
     $('#confirm-block').addEventListener('click', () => { state.socket.emit('block'); closeModal(); });
   });
-  const prof = $('#partner-profile');
-  if (prof) prof.addEventListener('click', partnerProfileModal);
   const settings = $('#chat-settings-btn');
   if (settings) settings.addEventListener('click', chatSettingsModal);
   const friendBtn = $('#friend-btn');
   if (friendBtn) friendBtn.addEventListener('click', () => {
     if (!state.chat.partner) return;
+    if (!isPremiumUser()) return premiumModal('Sending friend requests is a Premium feature. Free users can accept requests from Premium members.');
     state.socket.emit('friendRequest');
   });
-}
-function partnerProfileModal() {
-  const p = state.chat.partner;
-  if (!p) return;
-  if (p.locked || !p.profile) return premiumModal('Unlock this benefit with Premium to see the clear profile picture and profile.');
-  const prof = p.profile;
-  showModal(avatarHtml(prof, 'lg') + '<h2>' + esc(prof.displayName) + ' ' + premiumBadge(p) + '</h2>' +
-    '<p class="muted">In this chat: ' + esc(p.alias || 'Stranger') + '</p>' +
-    '<p>@' + esc(prof.username) + (prof.country ? ' · ' + esc(prof.country) : '') + (prof.language ? ' · ' + esc(prof.language) : '') + '</p>' +
-    (prof.bio ? '<p>' + esc(prof.bio) + '</p>' : '') +
-    (prof.interests && prof.interests.length ? '<p>' + prof.interests.map(i => '<span class="pill pill-grey" style="margin:2px">' + esc(i) + '</span>').join('') + '</p>' : '') +
-    '<p class="muted" style="font-size:13px">Member since ' + fmtDate(prof.createdAt) + '. Only information this user chose to share is shown.</p>' +
-    '<button class="btn btn-gold btn-block" id="profile-dm-btn">🤝 Add as friend</button>' +
-    '<p class="mt"><button class="btn btn-primary btn-block" onclick="closeModal()">Back to chat</button></p>');
-  $('#profile-dm-btn').addEventListener('click', () => { closeModal(); state.socket.emit('friendRequest'); });
 }
 function reportModal() {
   showModal('<div class="crown">🚩</div><h2>Report this stranger</h2>' +
@@ -795,69 +779,22 @@ function togglePicker(kind) {
 /* ---------------- profile / Premium / settings ---------------- */
 function viewProfile() {
   const u = state.user;
-  const p = u.privacy || {};
-  const check = (name, label, val) => '<label class="check"><input type="checkbox" name="' + name + '"' + (val ? ' checked' : '') + '><span>' + label + '</span></label>';
-  return '<div class="card form-card wide"><div class="center mb">' + avatarHtml(u, 'lg') +
-    '<h1 class="mt">' + esc(u.displayName) + ' ' + premiumBadge(u) + '</h1>' +
-    '<p class="muted">Guest code: <b>' + esc(u.guestCode || u.username) + '</b><br>Guest since ' + fmtDate(u.createdAt) +
+  return '<div class="card form-card wide center">' + avatarHtml(u, 'lg') +
+    '<h1 class="mt">' + esc(u.guestCode || u.username) + ' ' + premiumBadge(u) + '</h1>' +
+    '<p class="muted">Your random anime avatar 🎌<br>Guest since ' + fmtDate(u.createdAt) +
     (u.vip ? ' · <span style="color:var(--gold);font-weight:800">Premium until ' + fmtDate(u.vipUntil) + '</span>' : ' · Free guest') + '</p>' +
-    '<p class="muted">Optional photo & details — chat works without them. They are saved on this device\'s guest identity.</p></div>' +
-    '<div id="form-msg"></div><form id="profile-form">' +
-    '<label class="field">Profile picture (optional)<input type="file" id="avatar-input" accept="image/png,image/jpeg,image/webp"></label>' +
-    '<label class="field">Display name<input name="displayName" value="' + esc(u.displayName) + '"></label>' +
-    '<p class="muted mb">🕵️ In random chat your real name is hidden behind a codename that changes every match.</p>' +
-    '<div class="row2"><label class="field">Country<select name="country">' + options(COUNTRIES, u.country) + '</select></label>' +
-    '<label class="field">Language<select name="language">' + options(LANGUAGES, u.language) + '</select></label></div>' +
-    '<label class="field">Interests (comma separated)<input name="interests" value="' + esc((u.interests || []).join(', ')) + '"></label>' +
-    '<label class="field">Bio<textarea name="bio" maxlength="280">' + esc(u.bio || '') + '</textarea></label>' +
-    '<h3 class="mt mb">🔒 Profile privacy</h3><p class="muted mb">Only Premium members can view profiles, and only the parts you allow here. Free partners see a blurred placeholder, never your clear photo.</p>' +
-    check('p_photo', 'Show my profile picture to Premium members', p.photo !== false) +
-    check('p_bio', 'Show my bio', p.bio !== false) +
-    check('p_country', 'Show my country', p.country !== false) +
-    check('p_interests', 'Show my interests', p.interests !== false) +
-    check('p_age', 'Show my age', p.age === true) +
-    '<button class="btn btn-primary btn-block mt" type="submit">Save guest settings</button></form>' +
+    '<p class="muted">No profiles here — nobody can view your profile, and you cannot view anyone else\'s. ' +
+    'In random chat you appear under a hidden codename with this avatar.</p>' +
+    '<p class="mt"><a class="btn btn-primary" href="#/chat">💬 Start chatting</a></p>' +
     '<p class="center mt"><a href="#/settings" style="color:var(--blue)">⚙️ Appearance & guest identity</a></p></div>';
 }
-function bindProfile() {
-  let avatarData = null;
-  $('#avatar-input').addEventListener('change', e => {
-    const file = e.target.files[0];
-    if (!file) return;
-    if (file.size > 300000) { toast('⚠️ Picture too large (max ~300KB).'); return; }
-    const reader = new FileReader();
-    reader.onload = () => { avatarData = reader.result; toast('🖼️ Picture ready — tap Save.'); };
-    reader.readAsDataURL(file);
-  });
-  $('#profile-form').addEventListener('submit', async e => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    try {
-      const d = await api('/api/profile', {
-        method: 'PUT',
-        body: JSON.stringify({
-          displayName: f.get('displayName'), country: f.get('country'),
-          language: f.get('language'), bio: f.get('bio'),
-          interests: String(f.get('interests') || '').split(',').map(s => s.trim()).filter(Boolean),
-          avatar: avatarData === null ? undefined : avatarData,
-          privacy: {
-            photo: !!f.get('p_photo'), bio: !!f.get('p_bio'), country: !!f.get('p_country'),
-            interests: !!f.get('p_interests'), age: !!f.get('p_age'),
-          },
-        }),
-      });
-      state.user = d.user;
-      $('#form-msg').innerHTML = '<div class="success-box">✅ Profile saved.</div>';
-      renderChrome(route());
-    } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
-  });
-}
+function bindProfile() {}
 function viewPremium() {
   const u = state.user;
   const tg = state.config.telegramUrl;
   return '<div class="premium-banner" style="margin-top:10px"><div style="font-size:58px">👑</div>' +
     '<h2>Unlock the Full Stranger Experience</h2>' +
-    '<p>Chat is unlimited for everyone. Upgrade to Premium to unlock clear photos/profiles, priority matchmaking, exclusive stickers, and the Premium badge.</p>' +
+    '<p>Chat is unlimited for everyone. Upgrade to Premium to send friend requests, message specific users, get priority matchmaking, exclusive stickers, and the Premium badge.</p>' +
     (u && u.vip ? '<p style="color:var(--gold);font-weight:900;font-size:18px">👑 You are Premium until ' + fmtDate(u.vipUntil) + '</p>' : '') +
     (tg ? '<a class="btn btn-gold" target="_blank" rel="noopener" href="' + esc(tg) + '" style="font-size:18px;padding:18px 36px">✈️ Buy Now Premium</a>'
       : '<button class="btn btn-gold" id="premium-tg-missing" style="font-size:18px;padding:18px 36px">Buy Now Premium</button>') +
@@ -865,8 +802,8 @@ function viewPremium() {
     (tg ? 'Tap Buy Now Premium and you will be taken to our administrator on Telegram (@demosbro). Deal there and send your guest code below — Premium is activated on this device, no account needed.'
         : 'Premium is sold by our administrator on Telegram (@demosbro) — send your guest code below.') + '</p></div>' +
     '<div class="grid grid-2 mt">' +
-    '<div class="card"><h3>Free</h3><p>✅ Unlimited random text chat<br>✅ Unlimited connections & messages<br>✅ Basic stickers & emoji<br>✅ Friends inbox (mutual consent)<br>🔒 Stranger photos blurred / profiles locked<br>🔒 Cannot message specific users first</p></div>' +
-    '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>👑 Premium</h3><p>✅ Everything in Free, still unlimited<br>✅ View clear photos & eligible profiles<br>✅ Message specific users first<br>✅ Priority matchmaking<br>✅ Exclusive stickers · Ad-free · Premium badge</p></div></div>' +
+    '<div class="card"><h3>Free</h3><p>✅ Unlimited random text chat<br>✅ Unlimited connections & messages<br>✅ Basic stickers & emoji<br>✅ Accept friend requests & message friends free<br>🔒 Cannot send friend requests<br>🔒 Cannot message specific users first</p></div>' +
+    '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>👑 Premium</h3><p>✅ Everything in Free, still unlimited<br>✅ Send friend requests 🤝<br>✅ Message specific users first<br>✅ Priority matchmaking<br>✅ Exclusive stickers · Ad-free · Premium badge</p></div></div>' +
     (u && u.guestCode
       ? '<div class="card center mt"><h3>Your guest code</h3><p><code class="code" style="font-size:24px;letter-spacing:2px">' + esc(u.guestCode) + '</code></p>' +
         '<p class="muted">Send this code to the admin on Telegram after paying, or enter a Premium code below. ' +
@@ -905,7 +842,7 @@ function viewSettings() {
   const u = state.user;
   const isAdmin = u && u.role === 'admin';
   return '<div class="card form-card"><h1>⚙️ Settings</h1><p class="muted">Appearance, notifications and guest identity.</p>' +
-    (u ? '<p class="mb">Guest code: <b>' + esc(u.guestCode || u.username) + '</b> · <a href="#/profile" style="color:var(--blue)">Optional photo & privacy</a></p>' : '') +
+    (u ? '<p class="mb">' + avatarHtml(u, 'sm') + ' Guest code: <b>' + esc(u.guestCode || u.username) + '</b></p>' : '') +
     '<label class="field">Theme<select id="set-theme"><option value="dark">Dark (premium)</option><option value="light">Light</option></select></label>' +
     '<label class="field">Chat wallpaper<select id="set-wall"><option value="none">None</option><option value="nebula">Nebula</option><option value="sunset">Sunset</option><option value="ocean">Ocean</option></select></label>' +
     '<label class="field">Chat font size<select id="set-font"><option value="14">Small</option><option value="16">Medium</option><option value="18">Large</option><option value="20">Extra large</option></select></label>' +
@@ -956,7 +893,7 @@ async function loadInboxUnread() {
 }
 function viewInbox() {
   return '<h1 class="page-title">Friends</h1>' +
-    '<p class="muted mb">Added by mutual consent in random chat. Message anytime, free.</p>' +
+    '<p class="muted mb">Premium members send the requests, anyone can accept. Message friends anytime, free.</p>' +
     '<div id="inbox-list"><p class="muted">Loading friends…</p></div>';
 }
 async function bindInbox() {
@@ -974,7 +911,7 @@ async function bindInbox() {
       '<span class="dm-side"><span class="muted" style="font-size:12px">' + fmtDate(c.updatedAt) + '</span>' +
       (c.unread ? '<span class="pill pill-gold">' + c.unread + ' new</span>' : '') +
       (c.blocked ? '<span class="pill pill-red">Blocked</span>' : '') + '</span></a>').join('')
-      : '<div class="card center"><div style="font-size:48px">🤝</div><h3>No friends yet</h3><p>Start a random chat, and when it clicks, tap 🤝 — if they accept, they appear here.</p>' +
+      : '<div class="card center"><div style="font-size:48px">🤝</div><h3>No friends yet</h3><p>Premium members can send friend requests in random chat 🤝 — accept one and they appear here. Sending requests is a Premium feature.</p>' +
         '<p class="mt"><a class="btn btn-primary" href="#/chat">💬 Start chatting</a></p></div>';
   } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
 }
@@ -1017,8 +954,7 @@ async function bindDmThread(username) {
     state.inbox.messages = d.messages;
     state.inbox.canSend = d.canSend;
     state.inbox.blocked = d.blocked;
-    $('#dm-title').innerHTML = esc(d.user.displayName) + ' ' + premiumBadge(d.user) +
-      (d.user.locked ? ' <span class="pill pill-gold">🔒 Profile locked</span>' : '');
+    $('#dm-title').innerHTML = avatarHtml(d.user, 'sm') + ' ' + esc(d.user.displayName) + ' ' + premiumBadge(d.user);
     state.inbox.threadOnline = !!d.user.online;
     $('#dm-presence').innerHTML = presenceLabel(state.inbox.threadOnline);
     box.innerHTML = d.messages.length
@@ -1134,7 +1070,7 @@ function bindChannelGate(slug) {
 function channelMsgHtml(m) {
   const initial = esc((m.alias || '?').slice(0, 1).toUpperCase());
   return '<div class="channel-msg' + (m.mine ? ' mine' : '') + '" data-cmid="' + esc(m.id) + '">' +
-    '<div class="avatar-wrap"><div class="avatar-fallback sm">' + initial + '</div>' +
+    '<div class="avatar-wrap">' + (m.avatar ? '<img class="avatar sm" src="' + esc(m.avatar) + '" alt="">' : '<div class="avatar-fallback sm">' + initial + '</div>') +
     '<span data-alias-dot="' + esc(m.alias) + '">' + presenceDot(!!m.online) + '</span></div>' +
     '<div class="channel-msg-main"><div class="channel-msg-head"><b>' + esc(m.alias) + '</b>' +
     (m.vip ? ' <span class="premium-badge">👑 Premium</span>' : '') +
@@ -1269,7 +1205,7 @@ function viewSafety() {
 }
 function viewPrivacy() {
   return '<div class="prose"><h1>Privacy Policy</h1><p>Last updated: ' + fmtDate(Date.now()) + '</p>' +
-    '<h2>What we collect</h2><ul><li>Guest data: an anonymous guest code, country choice, and optional photo/details you choose to add. No email or password for guests.</li>' +
+    '<h2>What we collect</h2><ul><li>Guest data: an anonymous guest code, country choice, and a random anime avatar we assign. No email or password for guests.</li>' +
     '<li>Usage data: daily connection/message counts for stats (chat is unlimited), last-seen time, Premium status.</li>' +
     '<li>Safety data: reports you send (including a short snapshot of that conversation), blocks, admin audit logs, your IP address and a hashed device fingerprint used only to enforce bans, and automated abuse-filter flags. New-guest, report and flagged-message alerts may be sent to the administrator\'s private Telegram bot.</li></ul>' +
     '<h2>Conversations</h2><p>Random stranger chats are <strong>not stored permanently</strong> — they exist in server memory during your session only, ' +
@@ -1277,8 +1213,7 @@ function viewPrivacy() {
     '<strong>Channel messages are stored</strong> (last messages in each public channel, shown to everyone who enters under your hidden codename) so the group conversation continues. ' +
     '<strong>Friends inbox messages are stored</strong> so you and your friend can read your thread later; they are deleted if you delete your guest identity. ' +
     'Automated abuse-filter flags and reports may be sent to the administrator\'s private Telegram bot.</p>' +
-    '<h2>Profile visibility</h2><p>Only Premium members can view profiles, and only the fields you enable in Settings → Privacy. ' +
-    'Free partners see a blurred placeholder, never your clear photo.</p>' +
+    '<h2>No profiles</h2><p>There are no viewable profiles on AnonChatBD. Everyone appears under a hidden codename with a random anime avatar — nobody, free or Premium, can view your profile or personal details.</p>' +
     '<h2>Cookies & local storage</h2><p>One essential session cookie plus a random guest token in your browser keep your guest identity, Premium and friends on this device. Clearing browser data creates a new guest. No advertising trackers.</p>' +
     '<h2>Your rights</h2><p>Edit your guest settings anytime, or delete your guest identity permanently in Settings. For other requests, <a href="#/contact" style="color:var(--blue)">contact us</a>.</p>' +
     '<h2>Age</h2><p>AnonChatBD is strictly 18+. Guests found to be minors are banned.</p></div>' + footerHtml();
@@ -1290,7 +1225,7 @@ function viewTerms() {
     '<li>No spam, scams, advertising, or bots.</li><li>No recording other users without consent.</li>' +
     '<li>Do not attempt to bypass bans or Premium controls.</li></ul>' +
     '<h2>Premium</h2><p>Premium is activated with codes issued by the administrator and expires automatically at the end of its period. ' +
-    'Codes are non-transferable once redeemed. Premium never overrides another user\'s privacy settings.</p>' +
+    'Codes are non-transferable once redeemed. Sending friend requests is a Premium feature; accepting them is free for everyone.</p>' +
     '<h2>Enforcement</h2><p>We may suspend or ban guests (device/IP) that break these terms, with or without notice.</p>' +
     '<h2>Disclaimer</h2><p>The service is provided "as is". You chat with strangers at your own risk; follow the <a href="#/safety" style="color:var(--blue)">Safety Center</a> guidance.</p></div>' + footerHtml();
 }
