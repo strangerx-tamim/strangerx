@@ -53,10 +53,13 @@ const ICON_PATHS = {
   database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
   scale: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+  bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
 };
 const icon = (name, cls) => '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || ICON_PATHS.chat) + '</svg>';
 const CHANNEL_ICONS = { general:'chat', gaming:'gamepad', movies:'film', anime:'sparkles', sports:'trophy', music:'music', study:'book', tech:'monitor', memes:'laugh', food:'utensils', travel:'plane', dhaka:'building', jobs:'briefcase', help:'help' };
 const channelIcon = slug => icon(CHANNEL_ICONS[slug] || 'hash', 'ic-lg');
+/* Hint under the connected/welcome system line: how to reply + react. */
+const gestureHintHtml = () => '<br><span class="muted">' + icon('bulb') + ' Tip: Message slide kore reply dao · Double tap ba press kore dhore rakhle emoji reaction</span>';
 /* One clean gear button in chat headers; Report/Block/settings live in its menu. */
 function overflowHtml(id, items) {
   return '<span class="overflow-wrap"><button class="icon-btn" id="' + id + '-btn" title="Menu" aria-haspopup="true">' + icon('gear') + '</button>' +
@@ -380,7 +383,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219n" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219o" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -628,7 +631,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219n" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219o" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -765,7 +768,7 @@ function viewChat() {
   if (c.status === 'left') return leftHtml();
   if (c.status !== 'matched') return prefsFormHtml();
   return '<div class="chat-shell">' + chatHeadHtml() +
-    '<div class="messages" id="messages"><div class="sys-msg">' + icon('sparkles') + ' You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ' + icon('skip') + ' Next for a new stranger · hold it to end chat</span></div></div>' +
+    '<div class="messages" id="messages"><div class="sys-msg">' + icon('sparkles') + ' You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ' + icon('skip') + ' Next for a new stranger · hold it to end chat</span>' + gestureHintHtml() + '</div></div>' +
     '<div id="picker-slot"></div><div id="chat-reply-slot"></div>' +
     '<div class="composer"><button class="next-end-btn" id="next-end-btn" title="Next stranger — hold to end chat">' + icon('skip') + ' Next</button>' +
     '<button class="icon-btn" id="sticker-btn" title="Stickers">' + icon('sticker') + '</button>' +
@@ -1238,7 +1241,7 @@ async function bindDmThread(username) {
     $('#dm-presence').innerHTML = dmPresenceHtml();
     box.innerHTML = d.messages.length
       ? d.messages.map(m => dmMsgHtml(m, m.mine)).join('')
-      : '<div class="sys-msg">' + icon('users') + ' Say hi to ' + esc(d.user.displayName) + '!</div>';
+      : '<div class="sys-msg">' + icon('users') + ' Say hi to ' + esc(d.user.displayName) + '!' + gestureHintHtml() + '</div>';
     d.messages.forEach(m => bindDmMsgEl(box.querySelector('[data-dmid="' + m.id + '"]'), m, m.mine, username));
     box.scrollTop = box.scrollHeight;
     loadInboxUnread();
@@ -1435,7 +1438,7 @@ function viewChannel(slug) {
     ]) + '</div>' +
     '<div class="messages channel-messages" id="channel-messages">' +
     '<div class="sys-msg">' + icon('megaphone') + ' Welcome to #' + esc(slug) + ' — group chat for everyone. You are ' +
-    esc(state.channels.alias || 'a hidden codename') + ' here. 18+ only, be kind, no spam, never share personal info.</div>' +
+    esc(state.channels.alias || 'a hidden codename') + ' here. 18+ only, be kind, no spam, never share personal info.' + gestureHintHtml() + '</div>' +
     (msgs.length ? msgs.map(channelMsgHtml).join('')
       : '<div class="sys-msg" id="channel-empty">No messages yet — say hi and start the আড্ডা! </div>') +
     '</div><div class="channel-typing" id="channel-typing"></div>' +
