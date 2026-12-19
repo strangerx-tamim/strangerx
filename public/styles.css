@@ -24,7 +24,7 @@ header#topbar{position:sticky;top:0;z-index:50;backdrop-filter:blur(18px);
   background:color-mix(in srgb,var(--bg) 72%,transparent);border-bottom:1px solid var(--border)}
 .nav{max-width:1180px;margin:auto;display:flex;align-items:center;gap:18px;padding:14px 20px}
 .logo{font-size:24px;font-weight:900;letter-spacing:1px;text-decoration:none;color:var(--text);display:flex;align-items:center;gap:10px}
-.logo .x{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:30px}
+.logo-img{width:40px;height:40px;border-radius:12px;object-fit:cover;box-shadow:0 0 14px rgba(139,92,246,.45);flex:none}
 .logo small{display:block;font-size:9px;letter-spacing:3px;color:var(--muted);font-weight:600}
 .nav-links{display:flex;gap:6px;margin-left:auto;align-items:center;flex-wrap:wrap}
 .nav-links a{color:var(--muted);text-decoration:none;font-weight:600;font-size:14px;padding:9px 13px;border-radius:12px;transition:.2s}
