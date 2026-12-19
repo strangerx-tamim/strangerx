@@ -332,124 +332,130 @@ function pickVoiceMime() {
 function attachVoiceRecorder(btn, onSend) {
   if (!btn || btn.dataset.voiceBound) return;
   btn.dataset.voiceBound = '1';
-  let rec = null, stream = null, chunks = [], startedAt = 0, timer = null, ui = null;
-  let locked = false, cancelArmed = false, releasedEarly = false, startX = 0, startY = 0, actx = null, analyser = null, raf = 0;
-  function cleanupUi() {
-    clearInterval(timer); cancelAnimationFrame(raf);
-    if (ui) { ui.remove(); ui = null; }
+  let rec=null,stream=null,chunks=[],startedAt=0,downAt=0,timer=null,ui=null,locked=false,cancelArmed=false,
+      releasedEarly=false,startX=0,startY=0,actx=null,analyser=null,waveTimer=null,finishing=false,starting=false,pickedMime='';
+  function cleanupUi(){
+    clearInterval(timer); clearInterval(waveTimer);
+    window.removeEventListener('pointermove',onMove,true);
+    window.removeEventListener('pointerup',onUp,true);
+    window.removeEventListener('pointercancel',onCancel,true);
+    if(ui){ui.remove();ui=null;}
     btn.classList.remove('recording');
-    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-    if (actx) { actx.close().catch(() => {}); actx = null; analyser = null; }
-    rec = null; locked = false; cancelArmed = false;
+    if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+    if(actx){actx.close().catch(()=>{});actx=null;analyser=null;}
+    rec=null;locked=false;cancelArmed=false;finishing=false;starting=false;
   }
-  function showUi() {
-    ui = document.createElement('div');
-    ui.className = 'voice-rec';
-    ui.innerHTML = '<span class="voice-rec-dot"></span><span class="voice-rec-time">0:00</span>' +
-      '<span class="voice-rec-wave">' + '<span></span>'.repeat(18) + '</span>' +
-      '<span class="voice-rec-hint">Slide left to cancel · up to lock</span>' +
-      '<button class="voice-rec-cancel hidden" title="Cancel recording">' + icon('trash') + '</button>' +
-      '<button class="voice-rec-send hidden" title="Send voice message">' + icon('send') + '</button>';
+  function showUi(){
+    ui=document.createElement('div'); ui.className='voice-rec';
+    ui.innerHTML='<span class="voice-rec-dot"></span><span class="voice-rec-time">0:00</span>'+
+      '<span class="voice-rec-wave">'+'<span></span>'.repeat(14)+'</span>'+
+      '<span class="voice-rec-hint">Release to send · slide left cancel · up lock</span>'+
+      '<button type="button" class="voice-rec-cancel hidden" title="Cancel recording">'+icon('trash')+'</button>'+
+      '<button type="button" class="voice-rec-send hidden" title="Send voice message">'+icon('send')+'</button>';
     document.body.appendChild(ui);
-    ui.querySelector('.voice-rec-cancel').addEventListener('click', () => finish(false));
-    ui.querySelector('.voice-rec-send').addEventListener('click', () => finish(true));
+    ui.querySelector('.voice-rec-cancel').addEventListener('click',e=>{e.preventDefault();finish(false);});
+    ui.querySelector('.voice-rec-send').addEventListener('click',e=>{e.preventDefault();finish(true);});
   }
-  function setLocked() {
-    if (locked || !ui) return;
-    locked = true; buzz();
-    ui.classList.add('locked');
-    ui.querySelector('.voice-rec-hint').textContent = 'Locked — tap send when done';
+  function setLocked(){
+    if(locked||!ui)return; locked=true; buzz(); ui.classList.add('locked');
+    ui.querySelector('.voice-rec-hint').textContent='Recording — tap send';
     ui.querySelector('.voice-rec-cancel').classList.remove('hidden');
     ui.querySelector('.voice-rec-send').classList.remove('hidden');
   }
-  function finish(send) {
-    if (!rec) { cleanupUi(); return; }
-    const duration = (Date.now() - startedAt) / 1000;
-    const r = rec;
-    r.onstop = () => {
-      const blob = new Blob(chunks, { type: r.mimeType || 'audio/webm' });
-      cleanupUi();
-      if (!send) return;
-      if (duration < 0.5) { toast('Hold the mic a little longer to record.'); return; }
-      if (blob.size > 1500000) { toast('Voice message too large.'); return; }
-      const reader = new FileReader();
-      reader.onload = () => onSend({ body: reader.result, duration: Math.min(duration, VOICE_MAX_SEC) });
-      reader.readAsDataURL(blob);
+  function deliver(blob,duration){
+    if(!blob||!blob.size){toast('Voice recording was empty — try again.');return;}
+    if(duration<0.4){toast('Hold or tap the mic and speak a little longer.');return;}
+    if(blob.size>1500000){toast('Voice message too large.');return;}
+    const reader=new FileReader();
+    reader.onerror=()=>toast('Could not read the voice recording — try again.');
+    reader.onload=()=>{
+      let body=String(reader.result||'');
+      /* iOS Safari sometimes gives empty/octet mime — normalize to a whitelisted audio mime */
+      const mime=(pickedMime||'audio/mp4').split(';')[0];
+      if(!/^data:audio\/(webm|ogg|mp4|x-m4a|mpeg|aac|wav|3gpp)/.test(body))
+        body=body.replace(/^data:[^;,]*(;base64,)/,'data:'+mime+'$1');
+      try{ const r=onSend({body,duration:Math.min(Math.max(duration,0.4),VOICE_MAX_SEC)});
+        if(r&&r.catch)r.catch(e=>toast('Voice send failed: '+(e.message||e)));
+      }catch(e){toast('Voice send failed: '+(e.message||e));}
     };
-    try { r.stop(); } catch (e) { cleanupUi(); }
+    reader.readAsDataURL(blob);
   }
-  async function start() {
-    if (rec) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
-      toast('Voice recording is not supported in this browser.');
-      return;
-    }
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) {
-      toast('Microphone permission denied — allow mic access to send voice messages.');
-      return;
-    }
-    chunks = []; releasedEarly = false;
-    const mime = pickVoiceMime();
-    try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 }); }
-    catch (e) { rec = new MediaRecorder(stream); }
-    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-    startedAt = Date.now();
-    rec.start(250);
-    btn.classList.add('recording');
-    showUi();
-    buzz();
-    /* live waveform from mic level (falls back to gentle random bars) */
-    try {
-      actx = new (window.AudioContext || window.webkitAudioContext)();
-      analyser = actx.createAnalyser(); analyser.fftSize = 64;
+  function finish(send){
+    if(finishing)return;
+    if(!rec){cleanupUi();return;}
+    finishing=true;
+    const duration=(Date.now()-startedAt)/1000, r=rec; let done=false;
+    const complete=()=>{ if(done)return; done=true;
+      const blob=new Blob(chunks,{type:r.mimeType||pickedMime||'audio/mp4'});
+      cleanupUi(); if(send)deliver(blob,duration); };
+    r.onstop=complete;
+    try{ if(r.state!=='inactive')r.stop(); else complete(); }catch(e){ complete(); }
+    setTimeout(complete,1800); /* iOS onstop can hang — send what we have */
+  }
+  async function start(){
+    if(rec||starting)return; starting=true;
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||typeof MediaRecorder==='undefined'){
+      starting=false; toast('Voice recording is not supported in this browser.'); return; }
+    try{ stream=await navigator.mediaDevices.getUserMedia({audio:true}); }
+    catch(e){ starting=false; toast('Microphone permission denied — allow mic access to send voice messages.'); return; }
+    chunks=[]; pickedMime=pickVoiceMime();
+    try{ rec=new MediaRecorder(stream,pickedMime?{mimeType:pickedMime}:undefined); }
+    catch(e){ try{rec=new MediaRecorder(stream);}catch(e2){starting=false;cleanupUi();toast('Voice recorder could not start: '+e2.message);return;} }
+    rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+    rec.onerror=e=>{toast('Recording error — try again.');cleanupUi();};
+    startedAt=Date.now(); starting=false;
+    try{rec.start();}catch(e){try{rec.start(250);}catch(e2){cleanupUi();toast('Voice recorder could not start.');return;}}
+    btn.classList.add('recording'); showUi(); buzz();
+    window.addEventListener('pointermove',onMove,true);
+    window.addEventListener('pointerup',onUp,true);
+    window.addEventListener('pointercancel',onCancel,true);
+    /* Waveform is decoration only — never let it break/lag recording. 10fps. */
+    try{ actx=new (window.AudioContext||window.webkitAudioContext)();
+      analyser=actx.createAnalyser(); analyser.fftSize=64;
       actx.createMediaStreamSource(stream).connect(analyser);
-    } catch (e) { analyser = null; }
-    const bars = $$('.voice-rec-wave span', ui);
-    const data = new Uint8Array(32);
-    const draw = () => {
-      if (!ui) return;
-      if (analyser) analyser.getByteFrequencyData(data);
-      bars.forEach((b, i) => {
-        const v = analyser ? data[i % data.length] / 255 : 0.25 + Math.random() * 0.5;
-        b.style.height = Math.max(12, Math.min(100, v * 130)) + '%';
-      });
-      raf = requestAnimationFrame(draw);
-    };
-    draw();
-    timer = setInterval(() => {
-      const sec = (Date.now() - startedAt) / 1000;
-      const t = ui && ui.querySelector('.voice-rec-time');
-      if (t) t.textContent = fmtDur(sec);
-      if (sec >= VOICE_MAX_SEC) finish(true);
-    }, 200);
-    if (releasedEarly) setLocked(); /* permission prompt ate the hold — stay open */
+    }catch(e){analyser=null;}
+    const bars=ui?$$('.voice-rec-wave span',ui):[], data=new Uint8Array(32);
+    waveTimer=setInterval(()=>{ if(!ui||document.hidden)return;
+      if(analyser)analyser.getByteFrequencyData(data);
+      bars.forEach((b,i)=>{const v=analyser?data[i%data.length]/255:0.3+Math.random()*0.4;
+        b.style.transform='scaleY('+Math.max(.15,Math.min(1,v*1.3))+')';});
+    },100);
+    timer=setInterval(()=>{ const sec=(Date.now()-startedAt)/1000;
+      const t=ui&&ui.querySelector('.voice-rec-time'); if(t)t.textContent=fmtDur(sec);
+      if(sec>=VOICE_MAX_SEC)finish(true); },250);
+    if(releasedEarly)setLocked(); /* tap or permission prompt — stay open with Send button */
   }
-  btn.addEventListener('pointerdown', e => {
-    e.preventDefault();
-    startX = e.clientX; startY = e.clientY; cancelArmed = false;
-    try { btn.setPointerCapture(e.pointerId); } catch (err) { /* mouse */ }
-    start();
-  });
-  btn.addEventListener('pointermove', e => {
-    if (!rec || locked) return;
-    const dx = e.clientX - startX, dy = e.clientY - startY;
-    if (dy < -70) { setLocked(); return; }
-    cancelArmed = dx < -70;
-    if (ui) {
-      ui.classList.toggle('cancel-armed', cancelArmed);
-      ui.querySelector('.voice-rec-hint').textContent = cancelArmed ? 'Release to cancel' : 'Slide left to cancel · up to lock';
-    }
-  });
-  function release() {
-    if (locked) return;
-    if (!rec) { releasedEarly = true; return; }
+  function onMove(e){
+    if(!rec||locked)return;
+    const dx=e.clientX-startX, dy=e.clientY-startY;
+    if(dy<-60){setLocked();return;}
+    cancelArmed=dx<-60;
+    if(ui){ui.classList.toggle('cancel-armed',cancelArmed);
+      ui.querySelector('.voice-rec-hint').textContent=cancelArmed?'Release to cancel':'Release to send · slide left cancel · up lock';}
+  }
+  function onUp(){
+    if(locked)return;
+    if(!rec){releasedEarly=true;return;}
+    /* Quick tap = tap-to-record: lock open with visible Send/Cancel (reliable on iOS).
+       Hold then release = send. */
+    if(Date.now()-downAt<350 && !cancelArmed){setLocked();return;}
     finish(!cancelArmed);
   }
-  btn.addEventListener('pointerup', release);
-  btn.addEventListener('pointercancel', () => { if (!locked) finish(false); });
-  btn.addEventListener('contextmenu', e => e.preventDefault());
+  function onCancel(){ if(!locked)finish(false); }
+  btn.addEventListener('pointerdown',e=>{
+    e.preventDefault();
+    if(locked){finish(true);return;} /* tap mic again while locked = send */
+    if(rec||starting)return;
+    startX=e.clientX;startY=e.clientY;downAt=Date.now();cancelArmed=false;releasedEarly=false;
+    start();
+  });
+  btn.addEventListener('contextmenu',e=>e.preventDefault());
+}
+/* Auto-grow composer textareas (all chats), capped; text stays visible. */
+function autoGrow(el){
+  if(!el||el.dataset.growBound)return; el.dataset.growBound='1';
+  const fit=()=>{el.style.height='auto';el.style.height=Math.min(el.scrollHeight,110)+'px';};
+  el.addEventListener('input',fit); fit();
 }
 
 const state = {
@@ -575,7 +581,7 @@ async function fetchPresence() {
   try { const d = await api('/api/presence'); state.online = d.online; updateOnlinePills(); }
   catch (e) { /* keep last real value */ }
 }
-setInterval(fetchPresence, 15000);
+setInterval(() => { if (!document.hidden) fetchPresence(); }, 15000);
 const fmtDate = ts => ts ? new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
 const fmtTime = ts => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -591,7 +597,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219p" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219q" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -839,7 +845,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219p" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219q" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -1155,18 +1161,19 @@ function bindChat() {
   bindChatCommon();
   const input = $('#composer-input');
   if (!input) return;
+  autoGrow(input);
   state.chat.msgs.forEach(m => appendMessage(m, m.mine));
   renderChatReplyBar();
-  let typingTimer = null;
+  let typingTimer = null, lastTyping = 0;
   input.addEventListener('input', () => {
-    state.socket.emit('typing', { typing: true });
+    if (Date.now() - lastTyping > 1200) { lastTyping = Date.now(); state.socket.emit('typing', { typing: true }); }
     clearTimeout(typingTimer);
     typingTimer = setTimeout(() => state.socket.emit('typing', { typing: false }), 1600);
   });
   const doSend = () => {
     const text = input.value.trim();
     if (!text) return;
-    input.value = '';
+    input.value = ''; input.style.height='auto';
     state.socket.emit('typing', { typing: false });
     sendChat('text', text);
   };
@@ -1391,7 +1398,8 @@ function bindDmMsgEl(el, m, mine, username) {
     onReply: () => {
       state.inbox.reply = { id: m.id, alias: mine ? 'You' : ((state.inbox.threadUser && state.inbox.threadUser.displayName) || 'Friend'), text: snippetOf(m) };
       renderDmReplyBar();
-      const input = $('#dm-input'); if (input) input.focus();
+      const input = $('#dm-input');
+  autoGrow(input); if (input) input.focus();
     },
     onReact: async emoji => {
       try {
@@ -1697,16 +1705,17 @@ function bindChannel(slug) {
   }
   const input = $('#channel-input');
   if (!input) return;
-  let typingTimer = null;
+  autoGrow(input);
+  let typingTimer = null, lastTyping = 0;
   input.addEventListener('input', () => {
-    state.socket.emit('channelTyping', { typing: true });
+    if (Date.now() - lastTyping > 1200) { lastTyping = Date.now(); state.socket.emit('channelTyping', { typing: true }); }
     clearTimeout(typingTimer);
     typingTimer = setTimeout(() => state.socket.emit('channelTyping', { typing: false }), 1600);
   });
   const doSend = () => {
     const text = input.value.trim();
     if (!text) return;
-    input.value = '';
+    input.value = ''; input.style.height='auto';
     state.socket.emit('channelTyping', { typing: false });
     const reply = state.channels.reply;
     state.socket.emit('channelMessage', { slug, body: text, replyTo: reply ? reply.id : undefined }, res => {
