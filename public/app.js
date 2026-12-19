@@ -583,7 +583,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219s" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219t" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -829,7 +829,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219s" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219t" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -966,7 +966,7 @@ function viewChat() {
   if (c.status === 'left') return leftHtml();
   if (c.status !== 'matched') return prefsFormHtml();
   return '<div class="chat-shell">' + chatHeadHtml() +
-    '<div class="messages" id="messages"><div class="sys-msg">' + icon('sparkles') + ' You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ' + icon('skip') + ' Next for a new stranger · hold it to end chat</span>' + gestureHintHtml() + '</div></div>' +
+    '<div class="messages" id="messages"><div class="sys-msg">' + icon('sparkles') + ' You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ' + icon('skip') + ' Next, then Confirm, for a new stranger · hold it to end chat</span>' + gestureHintHtml() + '</div></div>' +
     '<div id="picker-slot"></div><div id="chat-reply-slot"></div>' +
     '<div class="composer"><button class="next-end-btn" id="next-end-btn" title="Next stranger — hold to end chat">' + icon('skip') + ' Next</button>' +
     '<button class="icon-btn" id="sticker-btn" title="Stickers">' + icon('sticker') + '</button>' +
@@ -1063,16 +1063,30 @@ function bindChatCommon() {
   if (again) again.addEventListener('click', () => {
     findStranger(state.chat.prefs || {});
   });
-  /* One bottom button for Next + End: tap = next stranger, hold = end chat.
+  /* One bottom button for Next + End, with accidental-tap protection:
+     first tap turns it into "Confirm next?" in place for 3s; a second tap
+     in that window goes to the next stranger; timeout or tapping anywhere
+     else reverts it. Hold = end chat (works in both states).
      On the searching screen the same button reads "End" (cancel-search). */
   const nextEnd = $('#next-end-btn');
   if (nextEnd) {
-    let holdTimer = null, held = false;
+    let holdTimer = null, held = false, confirming = false, confirmTimer = null;
     const endChat = () => {
+      clearTimeout(confirmTimer);
       state.socket.emit('disconnectChat');
       state.chat.status = 'idle'; state.chat.partner = null; state.chat.partnerOnline = false;
       render();
     };
+    const setConfirm = on => {
+      confirming = on;
+      clearTimeout(confirmTimer);
+      nextEnd.classList.toggle('confirming', on);
+      nextEnd.innerHTML = on ? icon('alert') + ' Confirm next?' : icon('skip') + ' Next';
+      nextEnd.title = on ? 'Tap again to go to the next stranger' : 'Next stranger — hold to end chat';
+      if (on) confirmTimer = setTimeout(() => setConfirm(false), 3000);
+    };
+    const outsideTap = e => { if (confirming && !nextEnd.contains(e.target)) setConfirm(false); };
+    document.addEventListener('pointerdown', outsideTap, true);
     nextEnd.addEventListener('pointerdown', () => {
       held = false;
       holdTimer = setTimeout(() => { held = true; nextEnd.innerHTML = icon('x') + ' End'; endChat(); }, 600);
@@ -1082,6 +1096,9 @@ function bindChatCommon() {
     nextEnd.addEventListener('contextmenu', e => e.preventDefault());
     nextEnd.addEventListener('click', () => {
       if (held) { held = false; return; }
+      if (!confirming) { setConfirm(true); if (navigator.vibrate) navigator.vibrate(10); return; }
+      clearTimeout(confirmTimer);
+      document.removeEventListener('pointerdown', outsideTap, true);
       state.socket.emit('nextStranger'); state.chat.status = 'searching'; render();
     });
   }
