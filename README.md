@@ -31,6 +31,13 @@ report/block moderation, and a full **admin dashboard**.
   (server-enforced); accepting/declining a received request is free for everyone.
   Friends appear in each other's Friends inbox and can message later for free.
   Premium guests can also message specific users first. There is no identity search.
+- **Replies & reactions:** every message in random chat, channels and the
+  Friends inbox has ↩ reply (quoted preview above the composer, quoted block
+  in the sent message) and ☺ reactions (❤️ 😂 😮 😢 👍 🔥 — tap to add/change,
+  tap again to remove; counts sync in realtime). Server validates the quoted
+  message belongs to the same room/channel/thread and the emoji is whitelisted;
+  quotes carry only alias + snippet. Channel/DM quotes and reactions persist
+  with history; random-chat ones live for the session.
 - **No profiles:** nobody can view anyone's profile anywhere (free or Premium).
   Every guest gets a **random anime avatar** (`public/avatars/avatar-1..4.png`,
   assigned once, stable per guest) shown in chat/friends/channels/settings.
