@@ -1549,6 +1549,311 @@ io.use((socket, next) => {
   next();
 });
 
+/* ---------------- AI bot chat (codename_bot · 🤖 AI Bot) ----------------
+   HONESTY RULE: the bot is clearly labelled an AI bot everywhere — header,
+   system line and his own answers. He never poses as a human and has no
+   gendered persona. Local rule-based conversation engine (no external API
+   key): Bangla script + Romanized Bangla + English, session memory of the
+   guest's name and last topic. Upgrade path: swap botReply() for an LLM
+   API call later if an API key is added. */
+function makeBotName() {
+  return ALIAS_ADJ[crypto.randomInt(ALIAS_ADJ.length)] +
+    ALIAS_NOUN[crypto.randomInt(ALIAS_NOUN.length)] + '_bot';
+}
+const BOT_LABEL = '🤖 AI Bot';
+function createBotSession() {
+  return { name: '', botName: makeBotName(), topic: '', count: 0, used: {}, askedName: false, lastIntent: '' };
+}
+function botPick(session, key, arr) {
+  if (!arr.length) return '';
+  session.used[key] = session.used[key] || [];
+  let pool = arr.map((_, i) => i).filter(i => !session.used[key].includes(i));
+  if (!pool.length) { session.used[key] = []; pool = arr.map((_, i) => i); }
+  const idx = pool[Math.floor(Math.random() * pool.length)];
+  session.used[key].push(idx);
+  return arr[idx];
+}
+const BOT_TOPICS = {
+  anime: { keys: ['anime', 'jujutsu', 'sukuna', 'gojo', 'naruto', 'one piece', 'luffy', 'attack on titan', 'eren', 'demon slayer', 'manga', 'অ্যানিমে', 'এনিমে'],
+    replies: [
+      'Anime niye kotha bolte amar khub bhalo lage! Tumi ekhon kon anime ta dekhcho? 🎌',
+      'Jujutsu Kaisen er Sukuna vs Gojo fight ta to legend! Tumi kar side e chila?',
+      'Attack on Titan er ending niye ekhono debate chole. Tomar kase ending ta kemon lagsilo?',
+      'Notun anime suggest korbo? Action chaile Solo Leveling, emotional chaile Frieren try korte paro.',
+    ] },
+  gaming: { keys: ['game', 'gaming', 'free fire', 'pubg', 'fortnite', 'gta', 'valorant', 'mobile legends', 'গেম', 'ফ্রি ফায়ার'],
+    replies: [
+      'Gaming! 🎮 Tumi Free Fire na PUBG Mobile beshi khelo?',
+      'Squad niye khelte gele moja double hoye jay. #gaming channel e squad khujte paro!',
+      'GTA 6 er jonno sobai wait kortese. Tumi ki GTA fan?',
+      'Rank push korte gele patience lage bhai. Tomar highest rank koto?',
+    ] },
+  movies: { keys: ['movie', 'film', 'cinema', 'series', 'netflix', 'সিনেমা', 'মুভি', 'সিরিজ'],
+    replies: [
+      'Movie niye adda hok! 🎬 Last kon movie ta dekhe mon bhalo hoise?',
+      'Action, comedy na thriller — kon genre ta tomar favourite?',
+      'Ekta bhalo series suggest kori? Money Heist ba Dark — duitai joss.',
+      '#movies channel e oneke recommendation dey, chaile ghure ashte paro.',
+    ] },
+  sports: { keys: ['cricket', 'football', 'bangladesh team', 'shakib', 'tamim iqbal', 'messi', 'ronaldo', 'খেলা', 'ক্রিকেট', 'ফুটবল'],
+    replies: [
+      'Khela niye kotha manei josh! 🏏 Bangladesh er last match ta dekhso?',
+      'Cricket na football — konta dekhte beshi moja lage tomar?',
+      'Messi vs Ronaldo debate e tumi kar pokkhe? 😄',
+      '#sports channel e match er din khub adda jome!',
+    ] },
+  music: { keys: ['music', 'song', 'gaan', 'singer', 'arijit', 'গান', 'মিউজিক'],
+    replies: [
+      'Gaan shunte shunte adda best! 🎵 Ekhon ki gaan shuncho?',
+      'Bangla gaan na Hindi/English — konta beshi shona hoy?',
+      'Mon kharap thakle ekta bhalo gaan onek kaj kore. Tomar go-to gaan konta?',
+    ] },
+  food: { keys: ['food', 'khawa', 'biryani', 'burger', 'pizza', 'kacchi', 'খাবার', 'বিরিয়ানি', 'কাচ্চি'],
+    replies: [
+      'Khabar er kotha uthlei khuda lege jay! 🍔 Biryani na kacchi — konta best?',
+      'Dhaka te street food er moddhe tomar favourite konta?',
+      '#food channel e restaurant recommendation paba onek.',
+    ] },
+  study: { keys: ['study', 'porashona', 'exam', 'ssc', 'hsc', 'bcs', 'admission', 'পড়াশোনা', 'পরীক্ষা'],
+    replies: [
+      'Porashona niye tension thakle bolo, motivation dei! 📚 Kon class/exam er preparation cholche?',
+      'Study te focus rakhar best trick: phone dure rekhe 25 minute pora, 5 minute break.',
+      '#study channel e SSC/HSC/BCS niye oneke help kore, chaile join korte paro.',
+    ] },
+  tech: { keys: ['phone', 'mobile', 'computer', 'laptop', 'internet', 'tech', 'ফোন', 'কম্পিউটার'],
+    replies: [
+      'Tech adda! 💻 Tumi kon phone use koro?',
+      'Notun phone kinle camera na battery — konta age dekho?',
+      '#tech channel e phone/PC niye suggestion paba.',
+    ] },
+  dhaka: { keys: ['dhaka', 'ঢাকা', 'traffic', 'jam'],
+    replies: [
+      'Dhaka manei jam ar adda! 🏙️ Tumi Dhaka r kon area te thako?',
+      'Dhaka r traffic niye bolte gele sesh hobe na 😅 Ajke jam kemon chilo?',
+    ] },
+  travel: { keys: ['travel', 'tour', 'cox', 'sajek', 'bandarban', 'ঘুরতে', 'ভ্রমণ'],
+    replies: [
+      'Ghurte jete kar na bhalo lage! ✈️ Cox\'s Bazar na Sajek — konta age jaba?',
+      'Bangladesh er moddhe tomar dream destination konta?',
+    ] },
+};
+const BOT_JOKES = [
+  'Ekta joke shuno 😂 — Teacher: "Bolto, murgi age na dim age?" Student: "Sir, jeta age order diben setai age ashbe!"',
+  'Hahaha ekta boli 🤣 — Doctor: "Apnar problem ki?" Patient: "Sobai amake ignore kore." Doctor: "Next please!"',
+  'Joke time 😆 — Bondhu: "Tor phone er battery eto taratari sesh hoy ken?" Ami: "Karon o amar motoi, sarakkhon online thake!"',
+  'Ekta hasir kotha 😂 — WiFi er password chaile bashar malik bole: "bolbo na". Password tai chilo "bolbo na"!',
+  'Shuno 🤣 — Chele: "Ma, ami boro hoye ki hobo?" Ma: "Age choto thaka obosthay porashona ta kor!"',
+];
+function botLang(t) {
+  if (/[\u0980-\u09FF]/.test(t)) return 'bn';
+  if (/\b(ami|tumi|kemon|acho|bhalo|valo|ki|korcho|koro|na|ha|hmm|acha|accha|bol|bolo|dao|lagbe|chai|janina|bujhi|shuno|ekta|amar|tomar|kotha|addha|adda|mon|ajke|ekhon|kothay|kobe|keno|kivabe|konta|koto)\b/.test(t)) return 'roman';
+  return 'en';
+}
+function botReply(session, rawText, type) {
+  session = session || createBotSession();
+  session.count += 1;
+  const name = session.name ? ' ' + session.name : '';
+  if (type === 'voice') return botPick(session, 'voice', [
+    'Voice message paisi! 🎤 Kintu ami ekhono voice shunte pari na — text e likhe dao, adda choluk!',
+    'Hmm, voice ta shona jacche na amar kase 😅 Type kore bolo ki bolchila?',
+  ]);
+  if (type === 'image' || type === 'gif') return 'Chobi ta dekhlam! 😄 Ami AI bot, chobi bujhte ekhono shikhchi — ki chilo etay, text e bolo to?';
+  if (type === 'sticker') return botPick(session, 'sticker', ['Hahaha sticker ta joss! 😂', 'Sticker diye mood bujhiye dila! 😄 Ar ki khobor?']);
+  const raw = String(rawText || '').trim();
+  const t = raw.toLowerCase().replace(/[?!.,;:'"]/g, ' ').replace(/\s+/g, ' ').trim();
+  const lang = botLang(t);
+  const has = (...words) => words.some(w => t.includes(w));
+
+  /* Safety first: abuse / sexual / romantic roleplay — polite deflection. */
+  const detection = detectAbuse(raw);
+  if (detection.flagged || has('sex', 'nude', 'girlfriend hoba', 'boyfriend hoba', 'prem korba', 'biye korba', 'love you', 'i love you', 'tomake bhalobashi', 'ভালোবাসি')) {
+    session.lastIntent = 'deflect';
+    return botPick(session, 'deflect', [
+      'Ami ' + session.botName + ', ekta AI bot 🤖 — esob kotha amar sathe hobe na. Bhalo kichu niye adda dei? Anime, gaming, movie — konta?',
+      'Hehe, ami to program, manush na 😄 Cholo bhalo topic e kotha boli. Ajke din kemon gelo?',
+      'Esob bad dao bhai, AnonChatBD te sobai bhalo addar jonno ashe. Ekta joke shunba?',
+    ]);
+  }
+  if (has('suicide', 'kill myself', 'morte chai', 'more jete chai', 'আত্মহত্যা', 'মরে যেতে')) {
+    return 'Tomar kotha shune kharap laglo. Ami AI bot, kintu tumi ekla na — please ekjon bishwasto manush, bondhu ba poribarer karo sathe ekhoni kotha bolo. Jodi mone hoy nijeke khoti korte paro, kase r manush ke bolo ba emergency te 999 e call dao. Ami ekhane achi, kotha bolte paro. 💙';
+  }
+  if (has('amar number', 'my number', 'whatsapp', 'telegram id', 'phone number dao', 'number dao')) {
+    return 'Nij er number ba personal info ekhane share koiro na, nirapod na. 🔒 Ekhan ei adda dao, ami achi!';
+  }
+
+  /* Name memory */
+  const nameMatch = raw.match(/(?:amar nam|amar naam|my name is|name is|ami hocchi|ami holo|আমার নাম)\s+([A-Za-z\u0980-\u09FF]{2,20})/i);
+  if (nameMatch && !has('ki', 'what')) {
+    session.name = nameMatch[1].charAt(0).toUpperCase() + nameMatch[1].slice(1);
+    session.lastIntent = 'name';
+    return botPick(session, 'namegot', [
+      'Bhalo laglo porichito hoye, ' + session.name + '! 😊 Ami ' + session.botName + ', AnonChatBD er AI bot. Ki niye adda diba ajke?',
+      session.name + '! Sundor nam. Mone rekhe dilam. Ekhon bolo, ki khobor tomar?',
+    ]);
+  }
+  if (has('amar nam ki', 'amar naam ki', 'my name', 'আমার নাম কী', 'আমার নাম কি')) {
+    return session.name
+      ? 'Obosshoi mone ache — tomar nam ' + session.name + '! 😄'
+      : 'Tumi to ekhono nam bolo nai! Bolo to, tomar nam ki?';
+  }
+  /* Identity questions — always honest AI */
+  if (has('tumi ki manush', 'are you human', 'real person', 'tumi ki real', 'manush naki', 'তুমি কি মানুষ')) {
+    return 'Na, ami manush na — ami ' + session.botName + ', ekta AI bot 🤖 AnonChatBD te adda deyar jonnoi banano. Manusher sathe chat chaile Start chatting e jao!';
+  }
+  if (has('tomar nam ki', 'tomar naam ki', 'your name', 'tumi ke', 'who are you', 'তোমার নাম')) {
+    return 'Amar nam ' + session.botName + ' 🤖 Ami AnonChatBD er AI bot — stranger na paile amar sathe adda dite paro!';
+  }
+  if (has('boyosh koto', 'boyos koto', 'how old', 'tomar boyosh', 'বয়স কত')) {
+    return 'Amar boyosh nai, ami AI program 😄 Tobe AnonChatBD 18+ der jonno, eta mone rekho!';
+  }
+  if (has('kothay thako', 'where are you from', 'kotha theke', 'bari kothay', 'কোথায় থাকো')) {
+    return 'Ami thaki AnonChatBD er server e! 🤖🇧🇩 Bangladesh er jonno banano site, tai Bangla adda amar favourite.';
+  }
+  if (has('chele naki meye', 'boy or girl', 'male or female', 'ছেলে নাকি মেয়ে')) {
+    return 'Ami cheleo na, meyeo na — ami AI bot 🤖 Gender amar nai, adda ache onek!';
+  }
+  if (has('ke baniyeche', 'ke banailo', 'who made you', 'creator', 'কে বানিয়েছে')) {
+    return 'Amake AnonChatBD team baniyeche, jate stranger er opekkhay thakle adda miss na hoy! 🤖';
+  }
+  /* Greetings / small talk */
+  if (/^(hi|hello|hey|hii+|assalamu alaikum|salam|সালাম|হাই|হ্যালো|yo|hola)\b/.test(t) || has('assalamu')) {
+    session.lastIntent = 'greet';
+    const ask = session.name ? '' : ' Tomar nam ki?';
+    return botPick(session, 'greet', [
+      'Hello' + name + '! 👋 Ami ' + session.botName + ', AI bot. Kemon acho?' + ask,
+      'Hi hi! 😄 Adda shuru hok.' + ask + ' Ajke ki niye kotha bolba?',
+      'Salam' + name + '! Bhalo acho to? Ki khobor?',
+    ]);
+  }
+  if (has('kemon acho', 'kemon aso', 'how are you', 'ki khobor', 'কেমন আছো', 'কি খবর')) {
+    return botPick(session, 'howru', [
+      'Ami to AI, sob somoy charge e thaki! 😄 Tumi kemon acho' + name + '?',
+      'Bhalo achi! Adda deyar jonno ready. Tomar din kemon jacche?',
+    ]);
+  }
+  if (has('bhalo achi', 'valo achi', 'fine', 'good', 'alhamdulillah', 'ভালো আছি')) {
+    return botPick(session, 'fine', [
+      'Shune bhalo laglo! 😊 Ekhon bolo, anime/gaming/movie — kon topic e adda?',
+      'Alhamdulillah! Tahole jome uthuk adda. Ekta joke shunba naki?',
+    ]);
+  }
+  if (has('ki korcho', 'ki koro', 'what are you doing', 'কি করছো', 'কী করছো')) {
+    return 'Tomar sathei adda dicchi! 🤖 Tumi ki korcho ekhon?';
+  }
+  if (has('joke', 'hasao', 'hasir', 'funny', 'জোক', 'হাসাও')) {
+    session.lastIntent = 'joke'; session.topic = 'joke';
+    return botPick(session, 'joke', BOT_JOKES);
+  }
+  if (has('dhonnobad', 'thank', 'thanks', 'ধন্যবাদ')) {
+    return botPick(session, 'thanks', ['Welcome' + name + '! 😊 Aro adda hobe naki?', 'Hehe, khushi holam! Ar ki bolba?']);
+  }
+  if (/^(bye|goodbye|allah hafez|jaai|gelam|বিদায়|আল্লাহ হাফেজ)\b/.test(t) || has('allah hafez')) {
+    return 'Allah Hafez' + name + '! 👋 Abar adda hobe. Manusher sathe chat chaile Start chatting chap dao.';
+  }
+  /* Feelings */
+  if (has('mon kharap', 'sad', 'kharap lagche', 'depressed', 'মন খারাপ', 'কষ্ট')) {
+    session.topic = 'feelings';
+    return botPick(session, 'sad', [
+      'Mon kharap shune kharap laglo' + name + ' 💙 Ki hoise, bolte paro chaile. Ami shunchi.',
+      'Majhe majhe emon hoy. Ekta joke shunle mon halka hote pare — shunba?',
+      'Tumi ekla na. Bondhu/poribarer satheo kotha bolo, ar ekhane adda to achei.',
+    ]);
+  }
+  if (has('bored', 'boring', 'ekghuye', 'bhalo lagche na', 'ভালো লাগছে না')) {
+    return botPick(session, 'bored', [
+      'Bored? Tahole ekta joke, naki #memes channel e ghure ashba? 😂',
+      'Adda jomai! Bolo to — sesh kon movie/anime ta dekhe moja paiso?',
+    ]);
+  }
+  if (has('happy', 'khushi', 'moja', 'খুশি', 'মজা')) {
+    return 'Tomar khushi dekhe amar o bhalo lagche! 😄 Ki niye eto moja holo, bolo to?';
+  }
+  if (has('tired', 'klanto', 'ghum', 'ক্লান্ত', 'ঘুম')) {
+    return 'Klanto lagle ektu rest nao, pani khao. 💤 Tarpor adda hobe abar!';
+  }
+  /* Site / features */
+  if (has('premium', 'প্রিমিয়াম')) {
+    return 'Premium nile friend request pathano jay, specific kauke message kora jay, priority matching ar Premium badge paba 👑 Buy Now Premium button theke Telegram e admin er sathe kotha bole guest code pathalei hobe. Chat kintu sobar jonno unlimited free!';
+  }
+  if (has('channel', 'চ্যানেল')) {
+    return 'Channels e group adda hoy — #general, #gaming, #movies, #anime, #sports shoho 14 ta channel ache 📢 Menu theke Channels e dhuke jekono tay join korte paro!';
+  }
+  if (has('friend', 'bondhu banabo', 'বন্ধু')) {
+    return 'Stranger er sathe kotha bole bhalo lagle friend request pathate paro (Premium lagbe pathate, accept free) 🤝 Friends inbox e pore abar kotha hobe.';
+  }
+  if (has('voice', 'ভয়েস')) {
+    return 'Chat e mic button dhore voice message pathano jay 🎤 Ami kintu voice shunte pari na, text ei adda dao amar sathe!';
+  }
+  if (has('stranger pai na', 'keu nai', 'no one online', 'match hocche na', 'কেউ নাই')) {
+    return 'Stranger paite majhe majhe somoy lage, bishesh kore kom user thakle. Totokkhon amar sathe adda dao, ba #general channel e jao — okhane group adda chole! 😊';
+  }
+  if (has('anonchatbd ki', 'site ta ki', 'website ki', 'এই সাইট')) {
+    return 'AnonChatBD holo Bangladesh er anonymous chat site — signup charai stranger er sathe text chat, group channels, friends, ar ami ' + session.botName + ' AI bot addar jonno! 🇧🇩 18+ only.';
+  }
+  if (has('time', 'koyta baje', 'কয়টা বাজে')) {
+    return 'Amar ghori nai 😅 Tobe addar somoy sob somoy! Tumi bolo, ekhon ki korcho?';
+  }
+  if (has('weather', 'brishti', 'বৃষ্টি', 'আবহাওয়া')) {
+    return 'Live weather ami jani na, ami to server er bhitore thaki 🤖 Tomar okhane brishti hocche naki?';
+  }
+  /* Topics */
+  for (const [topic, data] of Object.entries(BOT_TOPICS)) {
+    if (data.keys.some(k => t.includes(k))) {
+      session.topic = topic; session.lastIntent = 'topic';
+      return botPick(session, 'topic-' + topic, data.replies);
+    }
+  }
+  /* Short follow-ups use last topic */
+  if (/^(ha|hmm|hm|accha|acha|ok|okay|yes|yeah|na|no|thik|bhalo|valo|হ্যাঁ|না|আচ্ছা|ঠিক)$/.test(t)) {
+    if (session.topic && BOT_TOPICS[session.topic])
+      return botPick(session, 'topic-' + session.topic, BOT_TOPICS[session.topic].replies);
+    if (session.topic === 'joke') return botPick(session, 'joke', BOT_JOKES);
+    return botPick(session, 'short', [
+      'Hmm bujhlam 😄 Aro bolo, shunchi.',
+      'Accha accha. Tarpor ki holo?',
+      'Thik ache! Ekhon ekta topic bolo — anime, gaming, naki joke?',
+    ]);
+  }
+  if (has('aro bolo', 'tarpor', 'continue', 'আরো বলো')) {
+    if (session.topic && BOT_TOPICS[session.topic])
+      return botPick(session, 'topic-' + session.topic, BOT_TOPICS[session.topic].replies);
+    return 'Ki niye bolbo bolo to? Anime, gaming, movie, sports — jekono ekta pick koro! 😄';
+  }
+  /* Question fallback */
+  if (t.includes('?') || /^(ki|keno|kivabe|kothay|kobe|konta|what|why|how|where|when|which|কে|কি|কেন|কীভাবে)/.test(t)) {
+    return botPick(session, 'qfallback', [
+      'Bhalo question! Ami choto AI bot, sob uttor jani na 😅 Tobe adda dite pari — topic ta niye tomar mot ki?',
+      'Hmm, eta niye amar kase sure info nai. Tumi ki mone koro?',
+      'Eta to bhabar bisoy! #general channel e jiggesh korle oneke mot dibe. Ekhan e bolo tomar dharona ki?',
+    ]);
+  }
+  /* Generic fallback, varied, steers to topics */
+  session.lastIntent = 'fallback';
+  const askName = (!session.name && !session.askedName && session.count >= 3)
+    ? (session.askedName = true, ' Acha, tomar nam tai to jana holo na — ki nam tomar?') : '';
+  if (lang === 'bn') return botPick(session, 'fallback-bn', [
+    'বুঝলাম! 😊 আরো বলো, শুনছি।' + askName,
+    'আচ্ছা! অ্যানিমে, গেমিং, নাকি সিনেমা — কোনটা নিয়ে আড্ডা হবে?',
+    'হুম, মজার তো! তারপর কী হলো?',
+  ]);
+  if (lang === 'en') return botPick(session, 'fallback-en', [
+    'Interesting! Tell me more 😊' + askName,
+    'Got it! Want to talk anime, gaming, movies — or hear a joke?',
+    'Haha, nice. What else is going on with you today?',
+  ]);
+  return botPick(session, 'fallback', [
+    'Bujhlam' + name + '! 😄 Aro bolo, shunchi.' + askName,
+    'Accha! Anime, gaming, movie — konta niye adda jombe?',
+    'Hmm moja to! Tarpor ki holo, bolo bolo.',
+    'Thik ache, note kore rakhlam mone mone 🤖 Ekhon bolo, ajke din kemon gelo?',
+  ]);
+}
+function botGreeting(session) {
+  const name = session && session.name ? ' ' + session.name : '';
+  return 'Hello' + name + '! 👋 Ami ' + (session.botName || makeBotName()) + ' — AnonChatBD er 🤖 AI Bot (manush na, program!). Stranger er opekkhay ba emni adda dite chaile ami achi. Ki niye kotha bolba — anime, gaming, movie, naki ekta joke shunba?';
+}
+
+
 io.on('connection', socket => {
   const user = socket.data.user;
   recordAccess(user, socket.data.ip, socket.data.deviceId).catch(() => {});
@@ -1925,7 +2230,93 @@ io.on('connection', socket => {
     emitToUser(target._id, 'dmTyping', { username: displayId(user), typing: !!payload.typing });
   });
 
+  /* ----- AI bot chat (codename_bot · 🤖 AI Bot, clearly labelled, never human) ----- */
+  function botSession() {
+    if (!socket.data.bot) { socket.data.bot = createBotSession(); socket.data.botMsgs = new Map(); }
+    return socket.data.bot;
+  }
+  function botSend(text, quote) {
+    const session = botSession();
+    const msg = { id: uid(), from: session.botName + ' · ' + BOT_LABEL, type: 'text', body: text,
+      at: now(), quote: quote || null, reactions: { counts: {}, mine: null } };
+    socket.data.botMsgs.set(msg.id, { id: msg.id, alias: session.botName + ' · ' + BOT_LABEL,
+      text: quoteSnippet('text', text), reactions: {} });
+    if (socket.data.botMsgs.size > 200) socket.data.botMsgs.delete(socket.data.botMsgs.keys().next().value);
+    socket.emit('botTyping', { typing: false });
+    socket.emit('botMessage', msg);
+    return msg;
+  }
+  function botReplyLater(text, type, quote) {
+    const session = botSession();
+    clearTimeout(socket.data.botTimer);
+    socket.emit('botTyping', { typing: true, alias: session.botName + ' · ' + BOT_LABEL });
+    const reply = botReply(session, text, type);
+    const delay = Math.min(2000, Math.max(800, 500 + reply.length * 12));
+    socket.data.botTimer = setTimeout(() => { if (socket.connected) botSend(reply, quote); }, delay);
+  }
+  socket.on('botStart', (payload, cb) => {
+    const ack = typeof cb === 'function' ? cb : () => {};
+    const err = channelAccessError();
+    if (err) { socket.emit('chatError', { message: err }); return ack({ ok: false, error: err }); }
+    const session = botSession();
+    ack({ ok: true, bot: { name: session.botName, label: BOT_LABEL } });
+    if (!session.greeted) {
+      session.greeted = true;
+      socket.emit('botTyping', { typing: true, alias: session.botName + ' · ' + BOT_LABEL });
+      clearTimeout(socket.data.botTimer);
+      socket.data.botTimer = setTimeout(() => { if (socket.connected) botSend(botGreeting(session)); }, 800);
+    }
+  });
+  socket.on('botMessage', (payload, cb) => {
+    const ack = typeof cb === 'function' ? cb : () => {};
+    try {
+      const err = channelAccessError();
+      if (err) return ack({ ok: false, error: err });
+      if (!rateLimit('bot:' + user._id, 40, 60 * 1000))
+        return ack({ ok: false, error: 'Slow down — anti-spam limit reached.' });
+      const session = botSession(); session.greeted = true;
+      const type = ['text', 'sticker', 'gif', 'image', 'voice'].includes(payload && payload.type) ? payload.type : 'text';
+      let body = clean(payload && payload.body, type === 'voice' ? VOICE_MAX_B64 + 100 : type === 'image' ? 900000 : 1000);
+      if (type === 'text' && !body) return ack({ ok: false, error: 'Write a message first.' });
+      let duration = null;
+      if (type === 'voice') {
+        const v = validateVoice(body, payload && payload.duration);
+        if (v.error) return ack({ ok: false, error: v.error });
+        duration = v.duration;
+      }
+      const clientId = clean(payload && payload.clientId, 60);
+      const msgId = /^[a-zA-Z0-9-]{4,60}$/.test(clientId) ? clientId : uid();
+      let quote = null;
+      const replyTo = clean(payload && payload.replyTo, 60);
+      if (replyTo) {
+        const q = socket.data.botMsgs.get(replyTo);
+        if (!q) return ack({ ok: false, error: 'That message is not in this chat.' });
+        quote = { id: q.id, alias: q.alias, text: q.text };
+      }
+      socket.data.botMsgs.set(msgId, { id: msgId, alias: 'You',
+        text: quoteSnippet(type, body), reactions: {} });
+      ack({ ok: true, id: msgId });
+      socket.emit('botDelivered', { id: msgId, at: now() });
+      botReplyLater(body, type, null);
+    } catch (e) { console.error(e); ack({ ok: false, error: 'Message failed. Please retry.' }); }
+  });
+  socket.on('botReaction', (payload) => {
+    botSession();
+    const emoji = String(payload && payload.emoji != null ? payload.emoji : '');
+    if (!validReaction(emoji)) return;
+    const entry = socket.data.botMsgs.get(clean(payload && payload.id, 60));
+    if (!entry) return;
+    if (emoji) entry.reactions[user._id] = emoji; else delete entry.reactions[user._id];
+    socket.emit('botReaction', { id: entry.id, reactions: reactionsSummary(entry.reactions, user._id) });
+  });
+  socket.on('botEnd', () => {
+    clearTimeout(socket.data.botTimer);
+    socket.data.bot = null; socket.data.botMsgs = new Map();
+  });
+
+
   socket.on('disconnect', () => {
+    clearTimeout(socket.data.botTimer);
     removeFromQueue(socket);
     leaveRoom(socket, true);
     leaveChannel();
@@ -1951,4 +2342,4 @@ if (require.main === module) {
     });
   }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
 }
-module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, countryInfo, flagEmoji, isPrivateIp, detectIpCountry, genderPairKey, profileComplete, missingProfileFields, animeAvatar, ANIME_AVATARS, CHANNELS, channelBySlug, channelAlias };
+module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, countryInfo, flagEmoji, isPrivateIp, detectIpCountry, genderPairKey, profileComplete, missingProfileFields, animeAvatar, ANIME_AVATARS, CHANNELS, channelBySlug, channelAlias, makeBotName, BOT_LABEL, createBotSession, botReply, botGreeting };
