@@ -99,8 +99,8 @@ function snippetOf(msg) {
   if (msg.type === 'sticker') return 'Sticker';
   return String(msg.body || '').slice(0, 140);
 }
-/* Messenger-style gestures: swipe right to reply, long-press for reactions. */
-const SWIPE_THRESHOLD = 60, LONG_PRESS_MS = 450;
+/* Messenger-style gestures: swipe to reply (right on theirs, left on own), long-press or double-tap for reactions. */
+const SWIPE_THRESHOLD = 60, LONG_PRESS_MS = 450, DOUBLE_TAP_MS = 350;
 function buzz() { try { if (navigator.vibrate) navigator.vibrate(10); } catch (e) { /* no haptics */ } }
 function closeReactPop() { const p = document.getElementById('react-pop'); if (p) p.remove(); }
 function reactPop(msg, onReact, anchorEl, ctx) {
@@ -146,8 +146,10 @@ function bindMsgActions(el, msg, ctx) {
   el.addEventListener('contextmenu', e => e.preventDefault());
   el.addEventListener('dragstart', e => e.preventDefault());
   let startX = 0, startY = 0, dx = 0, mode = '', pressTimer = null, suppressClick = false, fired = false;
+  let downAt = 0, lastTapAt = 0, lastTapX = 0, lastTapY = 0;
+  const dir = ctx.mine ? -1 : 1; /* own bubbles swipe left, partner bubbles swipe right */
   const iconEl = document.createElement('span');
-  iconEl.className = 'swipe-reply-icon';
+  iconEl.className = 'swipe-reply-icon' + (ctx.mine ? ' swipe-left' : '');
   iconEl.innerHTML = icon('reply');
   slide.appendChild(iconEl);
   function reset(animate) {
@@ -160,7 +162,7 @@ function bindMsgActions(el, msg, ctx) {
   el.addEventListener('pointerdown', e => {
     if (e.button !== undefined && e.button !== 0) return;
     if (e.target.closest('button, a, input, textarea, select')) return;
-    startX = e.clientX; startY = e.clientY; dx = 0; mode = 'pending'; fired = false;
+    startX = e.clientX; startY = e.clientY; dx = 0; mode = 'pending'; fired = false; downAt = Date.now();
     slide.style.transition = 'none';
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
@@ -176,13 +178,13 @@ function bindMsgActions(el, msg, ctx) {
     const mx = e.clientX - startX, my = e.clientY - startY;
     if (mode === 'pending') {
       if (Math.abs(my) > 12 && Math.abs(my) >= Math.abs(mx)) { mode = 'scroll'; clearTimeout(pressTimer); return; }
-      if (mx > 12 && mx > Math.abs(my) * 1.4) { mode = 'swipe'; clearTimeout(pressTimer); }
+      if (mx * dir > 12 && mx * dir > Math.abs(my) * 1.4) { mode = 'swipe'; clearTimeout(pressTimer); }
       else { if (Math.hypot(mx, my) > 12) clearTimeout(pressTimer); return; }
     }
     if (mode === 'swipe') {
-      dx = Math.max(0, mx);
+      dx = Math.max(0, mx * dir);
       const shift = dx <= SWIPE_THRESHOLD ? dx : SWIPE_THRESHOLD + (dx - SWIPE_THRESHOLD) * 0.3;
-      slide.style.transform = 'translateX(' + Math.min(shift, 88) + 'px)';
+      slide.style.transform = 'translateX(' + (dir * Math.min(shift, 88)) + 'px)';
       const p = Math.min(dx / SWIPE_THRESHOLD, 1);
       iconEl.style.opacity = String(p);
       iconEl.style.transform = 'translateY(-50%) scale(' + (0.5 + p * 0.6) + ')';
@@ -192,13 +194,27 @@ function bindMsgActions(el, msg, ctx) {
       e.preventDefault();
     }
   });
-  function endGesture() {
+  function endGesture(e) {
     if (mode === 'swipe') {
       suppressClick = true;
       const go = dx >= SWIPE_THRESHOLD;
       reset(true);
       if (go) ctx.onReply();
-    } else reset(false);
+      return;
+    }
+    const wasPending = mode === 'pending';
+    reset(false);
+    /* Double-tap / double-click -> reaction bar. A tap is short + nearly still;
+       swipe, scroll and long-press never reach here as 'pending'. */
+    if (!wasPending || !e || e.clientX === undefined) return;
+    if (Date.now() - downAt > 350 || Math.hypot(e.clientX - startX, e.clientY - startY) > 12) { lastTapAt = 0; return; }
+    const now = Date.now();
+    if (now - lastTapAt <= DOUBLE_TAP_MS && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) <= 40) {
+      lastTapAt = 0; suppressClick = true; buzz();
+      slide.classList.add('msg-pressed');
+      setTimeout(() => slide.classList.remove('msg-pressed'), 180);
+      reactPop(msg, ctx.onReact, slide, ctx);
+    } else { lastTapAt = now; lastTapX = e.clientX; lastTapY = e.clientY; }
   }
   el.addEventListener('pointerup', endGesture);
   el.addEventListener('pointercancel', () => reset(true));
@@ -364,7 +380,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219m" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219n" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -612,7 +628,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219m" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219n" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -782,6 +798,7 @@ function bindMessageEl(el, msg, mine) {
   const img = el.querySelector('img.blurred');
   if (img) img.addEventListener('click', e => { e.stopPropagation(); img.classList.remove('blurred'); });
   bindMsgActions(el, msg, {
+    mine: !!mine,
     onReply: () => {
       state.chat.reply = { id: msg.id, alias: mine ? 'You' : (msg.from || (state.chat.partner && state.chat.partner.alias) || 'Stranger'), text: snippetOf(msg) };
       renderChatReplyBar();
@@ -1154,6 +1171,7 @@ function dmMsgHtml(m, mine) {
 }
 function bindDmMsgEl(el, m, mine, username) {
   bindMsgActions(el, m, {
+    mine: !!mine,
     onReply: () => {
       state.inbox.reply = { id: m.id, alias: mine ? 'You' : ((state.inbox.threadUser && state.inbox.threadUser.displayName) || 'Friend'), text: snippetOf(m) };
       renderDmReplyBar();
@@ -1364,8 +1382,9 @@ function renderChannelTyping() {
 }
 function bindChannelMsgEl(el, m) {
   bindMsgActions(el, m, {
+    mine: !!m.mine,
     onReply: () => {
-      state.channels.reply = { id: m.id, alias: m.alias, text: snippetOf(m) };
+      state.channels.reply = { id: m.id, alias: m.mine ? 'You' : m.alias, text: snippetOf(m) };
       renderChannelReplyBar();
       const input = $('#channel-input'); if (input) input.focus();
     },
