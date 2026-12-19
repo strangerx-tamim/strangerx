@@ -27,11 +27,13 @@ report/block moderation, and a full **admin dashboard**.
   in Render → Environment, open `#/admin-login` → "Claim admin with setup code", create the
   admin username/email/password once, then remove `ADMIN_SETUP_CODE` from Render. Claiming is
   impossible once an admin exists, and public registration (`POST /api/register`) is rejected.
-- **Friends:** during a random chat either side taps 🤝; if both agree they appear in each
-  other's Friends inbox and can message later for free. Premium guests can also message
-  specific users first. There is no identity search.
-- Optional guest avatar/photo upload lives in Settings (never mandatory): blurred placeholder
-  for free partners, clear only for Premium and only if the owner's privacy toggle allows it.
+- **Friends:** sending friend requests (🤝 in random chat) is **Premium-only**
+  (server-enforced); accepting/declining a received request is free for everyone.
+  Friends appear in each other's Friends inbox and can message later for free.
+  Premium guests can also message specific users first. There is no identity search.
+- **No profiles:** nobody can view anyone's profile anywhere (free or Premium).
+  Every guest gets a **random anime avatar** (`public/avatars/avatar-1..4.png`,
+  assigned once, stable per guest) shown in chat/friends/channels/settings.
 
 
 ## 📢 Public channels (Discord-style group chat)
@@ -173,21 +175,18 @@ Admin, and redeem it as a guest.
   reactions, copy, clear chat, themes/wallpapers/font size/sound/notifications.
 - **Premium:** codes `SX-PREMIUM-YYYY-XXXXXX` (old `SX-VIP-YYYY-XXXXXX` codes still redeem), admin-configured duration/uses/expiry,
   server-side atomic redemption, auto-expiry,
-  clear photo/profile viewing (privacy-respecting), messaging specific users first (friends always message free), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (default @demosbro; Admin → Settings → "Your Telegram link"), where they send their guest code.
+  sending friend requests, messaging specific users first (friends always message free), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (default @demosbro; Admin → Settings → "Your Telegram link"), where they send their guest code.
 - **Unlimited chat:** free and Premium users both chat without daily connection/message caps (admin limit fields treat 0 as unlimited; defaults are 0).
 - **Text-only:** there is no video/voice chat and no camera/microphone access.
   Old video clients are rejected cleanly (`#/video` redirects to text chat,
   `/api/ice` returns 410, WebRTC `signal` events are refused, never relayed).
-- **Optional guest photo:** never mandatory. Partner photos are blurred for
-  free guests (placeholder only; the clear photo is never sent to them) —
-  tapping shows “Unlock this benefit with Premium” + Buy Now Premium.
-  Premium sees the clear photo only if the partner's privacy allows it.
+- **Random anime avatars:** every guest is assigned one of 4 anime avatars;
+  there is no photo upload and no profile viewing for anyone.
 - **Hidden codenames:** in random text chat your real name/username is
   never shown — partners see a random alias (e.g. “Silent Fox #4821”) that
   changes every match, in headers, typing indicator and system messages.
-  Identity (guest code) is revealed only via Premium profile viewing
-  (privacy-allowed fields) and the Friends inbox after mutual consent.
-  Free partners' API payloads contain the alias only.
+  Partner payloads contain alias + anime avatar + Premium badge only —
+  no profile/username/bio/country, for free and Premium viewers alike.
 - **Admin:** live stats (real counts only, incl. matches today),
   Premium code management, user
   suspend/ban/role/Premium grant, reports queue with conversation snapshots,
