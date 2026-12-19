@@ -3,13 +3,76 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/* Reply quotes + reactions, shared by random chat / channels / friends DM. */
+const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
+function quoteHtml(q) {
+  if (!q) return '';
+  return '<div class="quote"><b>' + esc(q.alias || 'Stranger') + '</b><span>' + esc(q.text || '') + '</span></div>';
+}
+function reactionsHtml(r) {
+  const counts = (r && r.counts) || {};
+  const keys = REACTION_EMOJIS.filter(e => counts[e]);
+  if (!keys.length) return '';
+  return '<span class="reactions">' + keys.map(e =>
+    '<span class="reaction-pill' + (r.mine === e ? ' mine' : '') + '">' + e +
+    (counts[e] > 1 ? ' ' + counts[e] : '') + '</span>').join('') + '</span>';
+}
+function msgActionsHtml() {
+  return '<span class="msg-actions"><button data-act="reply" title="Reply">↩</button>' +
+    '<button data-act="react" title="React">☺</button></span>';
+}
+function snippetOf(msg) {
+  if (msg.type === 'image') return '🖼️ Photo';
+  if (msg.type === 'gif') return '🎞️ GIF';
+  if (msg.type === 'sticker') return '🎨 Sticker';
+  return String(msg.body || '').slice(0, 140);
+}
+function reactSheet(msg, onReact) {
+  const mine = msg.reactions && msg.reactions.mine;
+  showModal('<h2 style="margin-top:0">React</h2><div class="react-row">' +
+    REACTION_EMOJIS.map(e => '<button data-react="' + e + '" class="' + (mine === e ? 'mine' : '') + '">' + e + '</button>').join('') +
+    '</div><p class="muted">Tap again to remove your reaction.</p>' +
+    '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Close</button></p>');
+  $$('[data-react]').forEach(b => b.addEventListener('click', () => {
+    onReact(b.dataset.react === mine ? '' : b.dataset.react);
+    closeModal();
+  }));
+}
+function bindMsgActions(el, msg, ctx) {
+  if (!el || el.dataset.actionsBound) return;
+  el.dataset.actionsBound = '1';
+  $$('[data-act]', el).forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    if (b.dataset.act === 'reply') ctx.onReply();
+    else reactSheet(msg, ctx.onReact);
+  }));
+}
+function renderReplyBar(slotId, reply, onCancel) {
+  const slot = document.getElementById(slotId);
+  if (!slot) return;
+  slot.innerHTML = reply
+    ? '<div class="reply-bar"><div class="quote"><b>↩ ' + esc(reply.alias) + '</b><span>' + esc(reply.text) + '</span></div>' +
+      '<button class="icon-btn" id="' + slotId + '-cancel" title="Cancel reply">✕</button></div>'
+    : '';
+  const c = document.getElementById(slotId + '-cancel');
+  if (c) c.addEventListener('click', onCancel);
+}
+function updateReactionsEl(el, msg) {
+  if (!el) return;
+  let r = el.querySelector(':scope > .reactions, :scope .channel-msg-main > .reactions');
+  const html = reactionsHtml(msg.reactions);
+  if (!html) { if (r) r.remove(); return; }
+  if (r) { const t = document.createElement('template'); t.innerHTML = html; r.replaceWith(t.content.firstChild); return; }
+  const host = el.querySelector('.channel-msg-main') || el;
+  host.insertAdjacentHTML('beforeend', html);
+}
 const state = {
   user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 0, vipDailyConnections: 0 },
   socket: null,
   online: null,
-  chat: { status: 'idle', partner: null, partnerOnline: false, roomId: null, msgs: [], typing: false, prefs: null },
-  inbox: { conversations: [], unread: 0, threadUser: null, threadOnline: false, messages: [], canSend: false, blocked: false, typing: false },
-  channels: { list: [], current: null, info: null, alias: '', messages: [], presence: 0, typingAlias: '' },
+  chat: { status: 'idle', partner: null, partnerOnline: false, roomId: null, msgs: [], typing: false, prefs: null, reply: null },
+  inbox: { conversations: [], unread: 0, threadUser: null, threadOnline: false, messages: [], canSend: false, blocked: false, typing: false, reply: null },
+  channels: { list: [], current: null, info: null, alias: '', messages: [], presence: 0, typingAlias: '', reply: null },
 };
 const ui = Object.assign({ theme: 'dark', wallpaper: 'none', font: 16, sound: true, notifications: false },
   JSON.parse(localStorage.getItem('sx_ui') || '{}'));
@@ -140,7 +203,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">🛡️ Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '⚙️ Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219i" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219k" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -193,7 +256,7 @@ function connectSocket() {
   socket.on('searchCancelled', () => { state.chat.status = 'idle'; if (isChatRoute()) render(); });
   socket.on('matched', d => {
     state.chat.status = 'matched'; state.chat.partner = d.partner; state.chat.partnerOnline = true; state.chat.roomId = d.roomId;
-    state.chat.msgs = []; state.chat.typing = false;
+    state.chat.msgs = []; state.chat.typing = false; state.chat.reply = null;
     if (state.user && d.usage) state.user.usage = Object.assign({}, state.user.usage, { connections: d.usage.connections });
     toast('🎉 Connected with ' + d.partner.displayName + '!');
     beep();
@@ -223,7 +286,16 @@ function connectSocket() {
   socket.on('typing', d => { state.chat.typing = d.typing; state.chat.typingAlias = d.alias || (state.chat.partner && state.chat.partner.alias) || 'Stranger'; renderTyping(); });
   socket.on('reaction', d => {
     const m = state.chat.msgs.find(x => x.id === d.id);
-    if (m) { m.reaction = d.emoji; renderReaction(d.id); }
+    if (m) { m.reactions = d.reactions; updateReactionsEl(document.querySelector('[data-mid="' + d.id + '"]'), m); }
+  });
+  socket.on('channelReaction', d => {
+    if (state.channels.current !== d.channel) return;
+    const m = state.channels.messages.find(x => x.id === d.id);
+    if (m) { m.reactions = d.reactions; updateReactionsEl(document.querySelector('[data-cmid="' + d.id + '"]'), m); }
+  });
+  socket.on('dmReaction', d => {
+    const m = state.inbox.messages.find(x => x.id === d.id);
+    if (m) { m.reactions = d.reactions; updateReactionsEl(document.querySelector('[data-dmid="' + d.id + '"]'), m); }
   });
   socket.on('limitReached', d => {
     state.chat.status = 'idle';
@@ -380,7 +452,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219i" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219k" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -515,7 +587,7 @@ function viewChat() {
   if (c.status !== 'matched') return prefsFormHtml();
   return '<div class="chat-shell">' + chatHeadHtml() +
     '<div class="messages" id="messages"><div class="sys-msg">🎉 You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ⏭ Next for a new stranger · hold it to end chat</span></div></div>' +
-    '<div id="picker-slot"></div>' +
+    '<div id="picker-slot"></div><div id="chat-reply-slot"></div>' +
     '<div class="composer"><button class="next-end-btn" id="next-end-btn" title="Next stranger — hold to end chat">⏭ Next</button>' +
     '<button class="icon-btn" id="sticker-btn" title="Stickers">🎨</button>' +
     '<button class="icon-btn" id="image-btn" title="Send image">🖼️</button>' +
@@ -529,9 +601,10 @@ function msgHtml(msg, mine) {
   else if (msg.type === 'image') inner = '<img class="chat-img blurred" src="' + esc(msg.body) + '" alt="Shared image (tap to reveal)"><span class="meta">Tap image to reveal</span>';
   else if (msg.type === 'gif') inner = '<img class="chat-img" src="' + esc(msg.body) + '" alt="GIF">';
   else inner = esc(msg.body).replace(/\n/g, '<br>');
-  return '<div class="msg ' + (mine ? 'me' : 'them') + '" data-mid="' + esc(msg.id) + '">' + inner +
+  return '<div class="msg ' + (mine ? 'me' : 'them') + '" data-mid="' + esc(msg.id) + '">' +
+    quoteHtml(msg.quote) + inner +
     '<span class="meta" data-meta>' + fmtTime(msg.at) + (mine ? ' · ' + esc(msg.status || 'Sending') : '') + '</span>' +
-    (msg.reaction ? '<span class="reaction">' + esc(msg.reaction) + '</span>' : '') + '</div>';
+    reactionsHtml(msg.reactions) + msgActionsHtml() + '</div>';
 }
 function appendMessage(msg, mine) {
   const box = $('#messages');
@@ -545,24 +618,23 @@ function bindMessageEl(el, msg, mine) {
   if (!el) return;
   const img = el.querySelector('img.blurred');
   if (img) img.addEventListener('click', e => { e.stopPropagation(); img.classList.remove('blurred'); });
-  el.addEventListener('click', () => {
-    showModal('<h2 style="margin-top:0">React</h2><div class="picker-grid" style="margin-bottom:18px">' +
-      ['❤️', '😂', '😮', '😢', '🔥', '👍'].map(e =>
-        '<button data-react="' + e + '">' + e + '</button>').join('') + '</div>' +
-      (msg.type === 'text' ? '<button class="btn btn-ghost btn-block" id="copy-msg">📋 Copy message</button>' : '') +
-      '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Close</button></p>');
-    $$('[data-react]').forEach(b => b.addEventListener('click', () => {
-      msg.reaction = b.dataset.react;
-      renderReaction(msg.id);
-      if (!mine) state.socket.emit('reaction', { id: msg.id, emoji: msg.reaction });
-      closeModal();
-    }));
-    const copy = $('#copy-msg');
-    if (copy) copy.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(msg.body); toast('📋 Copied!'); } catch (e) { toast('Copy not available'); }
-      closeModal();
-    });
+  bindMsgActions(el, msg, {
+    onReply: () => {
+      state.chat.reply = { id: msg.id, alias: mine ? 'You' : (msg.from || (state.chat.partner && state.chat.partner.alias) || 'Stranger'), text: snippetOf(msg) };
+      renderChatReplyBar();
+      const input = $('#composer-input'); if (input) input.focus();
+    },
+    onReact: emoji => state.socket.emit('reaction', { id: msg.id, emoji }),
   });
+  let pressTimer = null;
+  el.addEventListener('pointerdown', () => {
+    pressTimer = setTimeout(() => reactSheet(msg, emoji => state.socket.emit('reaction', { id: msg.id, emoji })), 550);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
+    el.addEventListener(ev, () => clearTimeout(pressTimer)));
+}
+function renderChatReplyBar() {
+  renderReplyBar('chat-reply-slot', state.chat.reply, () => { state.chat.reply = null; renderChatReplyBar(); });
 }
 function renderReaction(id) {
   const el = document.querySelector('[data-mid="' + id + '"]');
@@ -587,11 +659,13 @@ function renderTyping() {
   } else if (!state.chat.typing && existing) existing.remove();
 }
 function sendChat(type, body) {
-  const msg = { id: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), type, body, at: Date.now(), status: 'Sending', mine: true };
-  /* server assigns its own id for delivery receipts; we match by order via a client tag */
+  const reply = state.chat.reply;
+  const msg = { id: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), type, body, at: Date.now(), status: 'Sending', mine: true,
+    quote: reply ? { id: reply.id, alias: reply.alias, text: reply.text } : null, reactions: { counts: {}, mine: null } };
+  state.chat.reply = null; renderChatReplyBar();
   state.chat.msgs.push(msg);
   appendMessage(msg, true);
-  state.socket.emit('message', { type, body, clientId: msg.id });
+  state.socket.emit('message', { type, body, clientId: msg.id, replyTo: reply ? reply.id : undefined });
   /* mark delivered optimistically after a tick if server confirms via messageDelivered with server id —
      handled by mapping below */
   setTimeout(() => { if (msg.status === 'Sending') { msg.status = 'Sent'; updateMsgMeta(msg.id); } }, 900);
@@ -695,6 +769,7 @@ function bindChat() {
   const input = $('#composer-input');
   if (!input) return;
   state.chat.msgs.forEach(m => appendMessage(m, m.mine));
+  renderChatReplyBar();
   let typingTimer = null;
   input.addEventListener('input', () => {
     state.socket.emit('typing', { typing: true });
@@ -917,14 +992,36 @@ async function bindInbox() {
 }
 function dmMsgHtml(m, mine) {
   return '<div class="msg ' + (mine ? 'me' : 'them') + '" data-dmid="' + esc(m.id) + '">' +
-    esc(m.body).replace(/\n/g, '<br>') +
-    '<span class="meta">' + fmtTime(m.at) + (mine ? ' · ' + (m.readAt ? 'Seen' : 'Sent') : '') + '</span></div>';
+    quoteHtml(m.quote) + esc(m.body).replace(/\n/g, '<br>') +
+    '<span class="meta">' + fmtTime(m.at) + (mine ? ' · ' + (m.readAt ? 'Seen' : 'Sent') : '') + '</span>' +
+    reactionsHtml(m.reactions) + msgActionsHtml() + '</div>';
 }
-function appendDmMessage(m, mine) {
+function bindDmMsgEl(el, m, mine, username) {
+  bindMsgActions(el, m, {
+    onReply: () => {
+      state.inbox.reply = { id: m.id, alias: mine ? 'You' : ((state.inbox.threadUser && state.inbox.threadUser.displayName) || 'Friend'), text: snippetOf(m) };
+      renderDmReplyBar();
+      const input = $('#dm-input'); if (input) input.focus();
+    },
+    onReact: async emoji => {
+      try {
+        const d = await post('/api/inbox/' + encodeURIComponent(username) + '/messages/' + encodeURIComponent(m.id) + '/reaction', { emoji });
+        m.reactions = d.reactions;
+        updateReactionsEl(document.querySelector('[data-dmid="' + m.id + '"]'), m);
+      } catch (err) { toast('⚠️ ' + err.message); }
+    },
+  });
+}
+function renderDmReplyBar() {
+  renderReplyBar('dm-reply-slot', state.inbox.reply, () => { state.inbox.reply = null; renderDmReplyBar(); });
+}
+function appendDmMessage(m, mine, username) {
   const box = $('#dm-messages');
   if (!box) return;
   const t = $('#dm-typing-el'); if (t) t.remove();
+  if (box.querySelector('[data-dmid="' + m.id + '"]')) return;
   box.insertAdjacentHTML('beforeend', dmMsgHtml(m, mine));
+  bindDmMsgEl(box.lastElementChild, m, mine, username || (state.inbox.threadUser && state.inbox.threadUser.username));
   box.scrollTop = box.scrollHeight;
 }
 function renderDmTyping() {
@@ -943,6 +1040,7 @@ function viewDmThread(username) {
     '<button class="icon-btn" id="dm-report-btn" title="Report">🚩</button>' +
     '<button class="icon-btn" id="dm-block-btn" title="Block">🚫</button></div>' +
     '<div class="messages" id="dm-messages"><div class="sys-msg">Loading…</div></div>' +
+    '<div id="dm-reply-slot"></div>' +
     '<div class="composer"><textarea id="dm-input" rows="1" placeholder="Write a message…" maxlength="1000"></textarea>' +
     '<button class="send-btn" id="dm-send" title="Send">➤</button></div></div>';
 }
@@ -952,6 +1050,7 @@ async function bindDmThread(username) {
     const d = await api('/api/inbox/' + encodeURIComponent(username));
     state.inbox.threadUser = d.user;
     state.inbox.messages = d.messages;
+    state.inbox.reply = null; renderDmReplyBar();
     state.inbox.canSend = d.canSend;
     state.inbox.blocked = d.blocked;
     $('#dm-title').innerHTML = avatarHtml(d.user, 'sm') + ' ' + esc(d.user.displayName) + ' ' + premiumBadge(d.user);
@@ -960,6 +1059,7 @@ async function bindDmThread(username) {
     box.innerHTML = d.messages.length
       ? d.messages.map(m => dmMsgHtml(m, m.mine)).join('')
       : '<div class="sys-msg">🤝 Say hi to ' + esc(d.user.displayName) + '!</div>';
+    d.messages.forEach(m => bindDmMsgEl(box.querySelector('[data-dmid="' + m.id + '"]'), m, m.mine, username));
     box.scrollTop = box.scrollHeight;
     loadInboxUnread();
     if (d.blocked) {
@@ -987,10 +1087,13 @@ async function bindDmThread(username) {
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
+    const reply = state.inbox.reply;
     try {
-      const d = await post('/api/inbox/' + encodeURIComponent(username), { body: text });
+      const d = await post('/api/inbox/' + encodeURIComponent(username),
+        { body: text, replyTo: reply ? reply.id : undefined });
+      state.inbox.reply = null; renderDmReplyBar();
       state.inbox.messages.push(Object.assign({}, d.message, { mine: true }));
-      appendDmMessage(d.message, true);
+      appendDmMessage(d.message, true, username);
     } catch (err) {
       if (/Premium feature/.test(err.message)) premiumModal(err.message);
       else toast('⚠️ ' + err.message);
@@ -1077,7 +1180,9 @@ function channelMsgHtml(m) {
     (m.mine ? ' <span class="pill pill-grey">You</span>' : '') +
     '<span class="channel-time">' + fmtTime(m.at) + '</span>' +
     (m.mine ? '' : '<button class="channel-report" data-report-msg="' + esc(m.id) + '" title="Report this message">🚩</button>') +
-    '</div><div class="channel-msg-body">' + esc(m.body).replace(/\n/g, '<br>') + '</div></div></div>';
+    msgActionsHtml() +
+    '</div>' + quoteHtml(m.quote) + '<div class="channel-msg-body">' + esc(m.body).replace(/\n/g, '<br>') + '</div>' +
+    reactionsHtml(m.reactions) + '</div></div>';
 }
 function appendChannelMessage(m) {
   const box = $('#channel-messages');
@@ -1086,12 +1191,28 @@ function appendChannelMessage(m) {
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   box.insertAdjacentHTML('beforeend', channelMsgHtml(m));
   bindChannelReportButtons(box);
+  bindChannelMsgEl(box.lastElementChild, m);
   if (nearBottom || m.mine) box.scrollTop = box.scrollHeight;
 }
 function renderChannelTyping() {
   const el = $('#channel-typing');
   if (!el) return;
   el.textContent = state.channels.typingAlias ? state.channels.typingAlias + ' is typing…' : '';
+}
+function bindChannelMsgEl(el, m) {
+  bindMsgActions(el, m, {
+    onReply: () => {
+      state.channels.reply = { id: m.id, alias: m.alias, text: snippetOf(m) };
+      renderChannelReplyBar();
+      const input = $('#channel-input'); if (input) input.focus();
+    },
+    onReact: emoji => state.socket.emit('channelReaction', { messageId: m.id, emoji },
+      res => { if (res && !res.ok) toast('⚠️ ' + res.error); }),
+  });
+}
+function renderChannelReplyBar() {
+  renderReplyBar('channel-reply-slot', state.channels.reply,
+    () => { state.channels.reply = null; renderChannelReplyBar(); });
 }
 function bindChannelReportButtons(root) {
   $$('[data-report-msg]', root || document).forEach(b => {
@@ -1131,7 +1252,7 @@ function viewChannel(slug) {
     (msgs.length ? msgs.map(channelMsgHtml).join('')
       : '<div class="sys-msg" id="channel-empty">No messages yet — say hi and start the আড্ডা! 👋</div>') +
     '</div><div class="channel-typing" id="channel-typing"></div>' +
-    '<div id="channel-picker-slot"></div>' +
+    '<div id="channel-picker-slot"></div><div id="channel-reply-slot"></div>' +
     '<div class="composer"><button class="icon-btn" id="channel-emoji-btn" title="Emoji">😀</button>' +
     '<textarea id="channel-input" rows="1" placeholder="Message #' + esc(slug) + '…" maxlength="500"></textarea>' +
     '<button class="send-btn" id="channel-send" title="Send">➤</button></div></div>';
@@ -1141,11 +1262,14 @@ function bindChannel(slug) {
   const box = $('#channel-messages');
   if (box) box.scrollTop = box.scrollHeight;
   bindChannelReportButtons(box);
+  if (box) state.channels.messages.forEach(m =>
+    bindChannelMsgEl(box.querySelector('[data-cmid="' + m.id + '"]'), m));
+  renderChannelReplyBar();
   renderChannelTyping();
   if (state.channels.current !== slug) {
     state.channels.current = slug;
     state.channels.info = null; state.channels.alias = '';
-    state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = '';
+    state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = ''; state.channels.reply = null;
     state.socket.emit('channelJoin', { slug }, res => {
       if (res && !res.ok) { toast('⚠️ ' + res.error); location.hash = '#/channels'; }
     });
@@ -1163,8 +1287,10 @@ function bindChannel(slug) {
     if (!text) return;
     input.value = '';
     state.socket.emit('channelTyping', { typing: false });
-    state.socket.emit('channelMessage', { slug, body: text }, res => {
+    const reply = state.channels.reply;
+    state.socket.emit('channelMessage', { slug, body: text, replyTo: reply ? reply.id : undefined }, res => {
       if (res && !res.ok) { toast('⚠️ ' + res.error); input.value = text; }
+      else { state.channels.reply = null; renderChannelReplyBar(); }
     });
   };
   $('#channel-send').addEventListener('click', doSend);
@@ -1185,7 +1311,7 @@ function leaveChannelIfNeeded(nextRoute) {
   if (nextRoute === 'channels/' + cur) return;
   if (state.socket) state.socket.emit('channelLeave');
   state.channels.current = null; state.channels.info = null; state.channels.alias = '';
-  state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = '';
+  state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = ''; state.channels.reply = null;
 }
 
 /* ---------------- legal / safety / contact ---------------- */
