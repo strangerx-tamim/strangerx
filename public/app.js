@@ -568,20 +568,6 @@ const presenceDot = online => '<span class="presence-dot ' + (online ? 'on' : 'o
 const countryHtml = p => (p && p.country)
   ? '<span class="country-tag">' + esc(p.flag || '🌐') + ' ' + esc(p.country) + '</span>' : '';
 const presenceLabel = online => '<span class="presence-label ' + (online ? 'on' : 'off') + '">' + presenceDot(online) + (online ? 'Online' : 'Offline') + '</span>';
-function onlinePillHtml() {
-  const n = state.online;
-  return '<div class="online-pill" data-online-pill>' + presenceDot(n > 0) +
-    '<span>' + (n == null ? 'Checking who is online…' : n === 0 ? 'No one online yet — be the first' :
-      n + (n === 1 ? ' person' : ' people') + ' online now') + '</span></div>';
-}
-function updateOnlinePills() {
-  $$('[data-online-pill]').forEach(el => { el.outerHTML = onlinePillHtml(); });
-}
-async function fetchPresence() {
-  try { const d = await api('/api/presence'); state.online = d.online; updateOnlinePills(); }
-  catch (e) { /* keep last real value */ }
-}
-setInterval(() => { if (!document.hidden) fetchPresence(); }, 15000);
 const fmtDate = ts => ts ? new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
 const fmtTime = ts => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -597,7 +583,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219q" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219r" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -624,7 +610,7 @@ function connectSocket() {
   if (!state.user) return;
   const socket = io({ transports: ['websocket', 'polling'], auth: { deviceId: deviceId() } });
   state.socket = socket;
-  socket.on('presence', d => { state.online = d.online; updateOnlinePills(); });
+  socket.on('presence', d => { state.online = d.online; });
   socket.on('partnerPresence', d => {
     state.chat.partnerOnline = !!d.online;
     const el = $('#partner-presence'); if (el) el.innerHTML = presenceLabel(state.chat.partnerOnline);
@@ -724,8 +710,6 @@ function connectSocket() {
   socket.on('channelPresence', d => {
     if (state.channels.current === d.channel) {
       state.channels.presence = d.presence;
-      const el = $('#channel-presence');
-      if (el) el.innerHTML = presenceDot(d.presence > 0) + esc(presenceText(d.presence));
     }
     const item = state.channels.list.find(c => c.slug === d.channel);
     if (item) item.presence = d.presence;
@@ -806,7 +790,7 @@ function guestFormHtml() {
   const g = guestStore();
   const u = state.user;
   const scope = g.countryScope || 'bd';
-  return '<div class="card form-card wide setup-card"><div id="form-msg"></div>' + onlinePillHtml() +
+  return '<div class="card form-card wide setup-card"><div id="form-msg"></div>' + 
     '<div class="row2"><label class="field">Match with<select id="guest-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
     '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>' + icon('globe') + ' Worldwide</option></select></label>' +
@@ -845,7 +829,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219q" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219r" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -926,7 +910,7 @@ function prefsFormHtml() {
   const p = JSON.parse(localStorage.getItem('sx_prefs') || '{}');
   const g = guestStore();
   const scope = p.countryScope || g.countryScope || 'bd';
-  return '<div class="card form-card wide setup-card"><h1>Random Chat</h1>' + onlinePillHtml() +
+  return '<div class="card form-card wide setup-card"><h1>Random Chat</h1>' + 
     '<label class="field">Match with<select id="pref-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
     '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>' + icon('globe') + ' Worldwide</option></select></label>' +
@@ -951,7 +935,7 @@ function readPrefs() {
 function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
     '' + icon('chat') + '</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
-    '<p class="muted mt">Finding someone for you…</p>' + onlinePillHtml() +
+    '<p class="muted mt">Finding someone for you…</p>' + 
     '<p class="mt"><button class="next-end-btn" id="cancel-search" title="End searching">' + icon('x') + ' End</button></p></div>';
 }
 function leftHtml() {
@@ -959,7 +943,7 @@ function leftHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="empty-ic">' + icon('chat') + '</div>' +
     '<h2 style="font-size:26px;font-weight:900">Stranger disconnected</h2>' +
     '<p class="mt">' + presenceLabel(false) + (p.alias ? ' <span class="muted">' + esc(p.alias) + ' is offline</span>' : '') + '</p>' +
-    '<p class="muted mt">That conversation ended. Ready to meet someone new?</p>' + onlinePillHtml() +
+    '<p class="muted mt">That conversation ended. Ready to meet someone new?</p>' + 
     '<p class="mt"><button class="btn btn-primary" id="find-again" style="font-size:16px;padding:16px 32px">' + icon('zap') + ' Find next stranger</button></p></div>';
 }
 function chatHeadHtml() {
@@ -1547,12 +1531,9 @@ async function bindDmThread(username) {
 
 
 /* ---------------- public channels (Discord-style group chat) ---------------- */
-function presenceText(n) {
-  return n > 0 ? n + (n === 1 ? ' person' : ' people') + ' online here' : 'No one here yet — be the first';
-}
 function viewChannels() {
   return '<h1 class="page-title">Channels</h1>' +
-    '<p class="muted mb">Group chat under a hidden codename. 18+ · be kind · no spam.</p>' + onlinePillHtml() +
+    '<p class="muted mb">Group chat under a hidden codename. 18+ · be kind · no spam.</p>' + 
     '<div id="channel-list"><p class="muted">Loading channels…</p></div>' + footerHtml();
 }
 async function bindChannels() {
@@ -1564,7 +1545,7 @@ async function bindChannels() {
       '<a class="card channel-card" href="#/channels/' + esc(c.slug) + '">' +
       '<div class="icon">' + channelIcon(c.slug) + '</div>' +
       '<h3>#' + esc(c.name) + '</h3><p>' + esc(c.description) + '</p>' +
-      '<p class="channel-presence">' + presenceDot(c.presence > 0) + esc(presenceText(c.presence)) + '</p></a>').join('') + '</div>';
+      '</a>').join('') + '</div>';
   } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
 }
 function viewChannelGate(slug) {
@@ -1663,7 +1644,7 @@ function viewChannel(slug) {
   return '<div class="chat-shell"><div class="chat-head">' +
     '<a class="icon-btn" href="#/channels" title="All channels" style="text-decoration:none">' + icon('arrowLeft') + '</a>' +
     '<div class="who"><b>' + channelIcon(slug) + ' #' + esc(info ? info.name : slug) + '</b>' +
-    '<span id="channel-presence">' + presenceDot((state.channels.current === slug ? state.channels.presence : 0) > 0) + esc(presenceText(state.channels.current === slug ? state.channels.presence : 0)) + '</span></div>' +
+    '<span class="muted">Group chat</span></div>' +
     overflowHtml('channel-menu', [
       { act: 'random', icon: 'chat', label: 'Random chat' },
       { act: 'all', icon: 'hash', label: 'All channels' },
