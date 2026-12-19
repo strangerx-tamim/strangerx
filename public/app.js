@@ -3,6 +3,78 @@
 const $ = (s, el) => (el || document).querySelector(s);
 const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* Premium inline SVG line icons (Lucide-style) — no emoji-as-icon in UI chrome.
+   Emojis remain only inside message content, reactions and sticker/emoji pickers. */
+const ICON_PATHS = {
+  chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  hash: '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  userPlus: '<path d="M2 21a8 8 0 0 1 13.3-6"/><circle cx="10" cy="8" r="5"/><path d="M19 16v6"/><path d="M22 19h-6"/>',
+  crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.6 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.2-2.7a1.2 1.2 0 0 1 1.6 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  sliders: '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  sticker: '<path d="M21 11V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6"/><path d="M14 3v4a2 2 0 0 0 2 2h5"/><path d="M8 13h.01"/><path d="M16 13h.01"/><path d="M10 16c.5.3 1.2.5 2 .5s1.5-.2 2-.5"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/>',
+  reply: '<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  ticket: '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>',
+  mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  scroll: '<path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2h4"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/>',
+  rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  gamepad: '<line x1="6" x2="10" y1="12" y2="12"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="15" x2="15.01" y1="13" y2="13"/><line x1="18" x2="18.01" y1="11" y2="11"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.59C2.35 9.1 2 14.46 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.41.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.55-.35-6.9-.7-7.41A4 4 0 0 0 17.32 5z"/>',
+  film: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>',
+  sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+  laugh: '<circle cx="12" cy="12" r="10"/><path d="M18 13a6 6 0 0 1-6 5 6 6 0 0 1-6-5h12Z"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/>',
+  utensils: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  building: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M16 6h.01"/><path d="M12 6h.01"/><path d="M12 10h.01"/><path d="M12 14h.01"/><path d="M16 10h.01"/><path d="M16 14h.01"/><path d="M8 10h.01"/><path d="M8 14h.01"/>',
+  briefcase: '<rect width="20" height="14" x="2" y="7" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  megaphone: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>',
+  eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
+  arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  skip: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
+  scale: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+};
+const icon = (name, cls) => '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || ICON_PATHS.chat) + '</svg>';
+const CHANNEL_ICONS = { general:'chat', gaming:'gamepad', movies:'film', anime:'sparkles', sports:'trophy', music:'music', study:'book', tech:'monitor', memes:'laugh', food:'utensils', travel:'plane', dhaka:'building', jobs:'briefcase', help:'help' };
+const channelIcon = slug => icon(CHANNEL_ICONS[slug] || 'hash', 'ic-lg');
+/* One clean gear button in chat headers; Report/Block/settings live in its menu. */
+function overflowHtml(id, items) {
+  return '<span class="overflow-wrap"><button class="icon-btn" id="' + id + '-btn" title="Menu" aria-haspopup="true">' + icon('gear') + '</button>' +
+    '<span class="overflow-menu hidden" id="' + id + '-menu">' +
+    items.map(i => '<button data-menu-act="' + i.act + '"' + (i.danger ? ' class="danger"' : '') + '>' + icon(i.icon) + esc(i.label) + '</button>').join('') +
+    '</span></span>';
+}
+function bindOverflow(id, handlers) {
+  const btn = document.getElementById(id + '-btn'), menu = document.getElementById(id + '-menu');
+  if (!btn || !menu) return;
+  btn.addEventListener('click', e => { e.stopPropagation(); menu.classList.toggle('hidden'); });
+  document.addEventListener('click', e => { if (!menu.contains(e.target)) menu.classList.add('hidden'); });
+  $$('[data-menu-act]', menu).forEach(b => b.addEventListener('click', () => {
+    menu.classList.add('hidden');
+    if (handlers[b.dataset.menuAct]) handlers[b.dataset.menuAct]();
+  }));
+}
+
 /* Reply quotes + reactions, shared by random chat / channels / friends DM. */
 const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
 function quoteHtml(q) {
@@ -18,13 +90,13 @@ function reactionsHtml(r) {
     (counts[e] > 1 ? ' ' + counts[e] : '') + '</span>').join('') + '</span>';
 }
 function msgActionsHtml() {
-  return '<span class="msg-actions"><button data-act="reply" title="Reply">↩</button>' +
-    '<button data-act="react" title="React">☺</button></span>';
+  return '<span class="msg-actions"><button data-act="reply" title="Reply">' + icon('reply') + '</button>' +
+    '<button data-act="react" title="React">' + icon('smile') + '</button></span>';
 }
 function snippetOf(msg) {
-  if (msg.type === 'image') return '🖼️ Photo';
-  if (msg.type === 'gif') return '🎞️ GIF';
-  if (msg.type === 'sticker') return '🎨 Sticker';
+  if (msg.type === 'image') return 'Photo';
+  if (msg.type === 'gif') return 'GIF';
+  if (msg.type === 'sticker') return 'Sticker';
   return String(msg.body || '').slice(0, 140);
 }
 function reactSheet(msg, onReact) {
@@ -51,8 +123,8 @@ function renderReplyBar(slotId, reply, onCancel) {
   const slot = document.getElementById(slotId);
   if (!slot) return;
   slot.innerHTML = reply
-    ? '<div class="reply-bar"><div class="quote"><b>↩ ' + esc(reply.alias) + '</b><span>' + esc(reply.text) + '</span></div>' +
-      '<button class="icon-btn" id="' + slotId + '-cancel" title="Cancel reply">✕</button></div>'
+    ? '<div class="reply-bar"><div class="quote"><b>' + icon('reply') + ' ' + esc(reply.alias) + '</b><span>' + esc(reply.text) + '</span></div>' +
+      '<button class="icon-btn" id="' + slotId + '-cancel" title="Cancel reply">' + icon('x') + '</button></div>'
     : '';
   const c = document.getElementById(slotId + '-cancel');
   if (c) c.addEventListener('click', onCancel);
@@ -151,11 +223,11 @@ function showModal(html) {
 function premiumModal(message) {
   const tg = state.config.telegramUrl;
   showModal(
-    '<div class="crown">👑</div><h2>Unlock the Full Stranger Experience</h2>' +
+    '<div class="crown">' + icon('crown') + '</div><h2>Unlock the Full Stranger Experience</h2>' +
     (message ? '<p><strong style="color:#fbbf24">' + esc(message) + '</strong></p>' : '') +
-    '<p>🔒 Unlock this benefit with Premium — send friend requests, message specific users, get priority matchmaking, exclusive stickers, and the Premium badge. Chat stays unlimited for everyone.</p>' +
+    '<p>' + icon('lock') + ' Unlock this benefit with Premium — send friend requests, message specific users, get priority matchmaking, exclusive stickers, and the Premium badge. Chat stays unlimited for everyone.</p>' +
     (tg
-      ? '<a class="btn btn-gold btn-block" target="_blank" rel="noopener" href="' + esc(tg) + '">✈️ Buy Now Premium</a>'
+      ? '<a class="btn btn-gold btn-block" target="_blank" rel="noopener" href="' + esc(tg) + '">' + icon('send') + ' Buy Now Premium</a>'
       : '<a class="btn btn-gold btn-block" href="#/premium" onclick="closeModal()">Buy Now Premium</a>') +
     '<p style="margin:18px 0 0;font-size:13.5px">' +
     (tg ? 'You will be taken to our administrator on Telegram — deal there and send your guest code (shown on the Premium page), and Premium is activated on this device.'
@@ -170,9 +242,11 @@ function avatarHtml(p, size) {
   const letter = esc(((p && (p.displayName || p.username)) || '?').slice(0, 1).toUpperCase());
   return '<div class="avatar-fallback ' + size + '">' + letter + '</div>';
 }
-const premiumBadge = p => (p && p.vip) ? '<span class="premium-badge">👑 Premium</span>' : '';
+const premiumBadge = p => (p && p.vip) ? '<span class="premium-badge">' + icon('crown') + ' Premium</span>' : '';
 /* Real presence only — counts/dots come from live server sockets. */
 const presenceDot = online => '<span class="presence-dot ' + (online ? 'on' : 'off') + '" title="' + (online ? 'Online' : 'Offline') + '"></span>';
+const countryHtml = p => (p && p.country)
+  ? '<span class="country-tag">' + esc(p.flag || '🌐') + ' ' + esc(p.country) + '</span>' : '';
 const presenceLabel = online => '<span class="presence-label ' + (online ? 'on' : 'off') + '">' + presenceDot(online) + (online ? 'Online' : 'Offline') + '</span>';
 function onlinePillHtml() {
   const n = state.online;
@@ -200,10 +274,10 @@ function renderChrome(route) {
         (state.inbox.unread ? ' <span class="pill pill-gold">' + state.inbox.unread + '</span>' : '') + '</a>' +
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '">Premium</a>' +
       '<a href="#/safety">Safety</a>' +
-      (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">🛡️ Admin</a>' : '') +
-      '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '⚙️ Settings') + '</a>' +
+      (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
+      '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219k" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219l" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -215,14 +289,14 @@ function renderChrome(route) {
     render();
   });
   const ann = $('#announcement');
-  if (state.config.announcement) { ann.textContent = '📣 ' + state.config.announcement; ann.classList.remove('hidden'); }
+  if (state.config.announcement) { ann.textContent = '' + state.config.announcement; ann.classList.remove('hidden'); }
   else ann.classList.add('hidden');
   $('#bottomnav').innerHTML =
-      '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>💬</span>Chat</a>' +
-      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '"><span>#</span>Channels</a>' +
-      '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>🤝</span>Friends' +
+      '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>' + icon('chat') + '</span>Chat</a>' +
+      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '"><span>' + icon('hash') + '</span>Channels</a>' +
+      '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>' + icon('users') + '</span>Friends' +
         (state.inbox.unread ? ' (' + state.inbox.unread + ')' : '') + '</a>' +
-      '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>👑</span>Premium</a>';
+      '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>' + icon('crown') + '</span>Premium</a>';
 }
 
 function connectSocket() {
@@ -234,12 +308,11 @@ function connectSocket() {
   socket.on('partnerPresence', d => {
     state.chat.partnerOnline = !!d.online;
     const el = $('#partner-presence'); if (el) el.innerHTML = presenceLabel(state.chat.partnerOnline);
-    const dot = $('#partner-dot'); if (dot) dot.outerHTML = '<span id="partner-dot">' + presenceDot(state.chat.partnerOnline) + '</span>';
   });
   socket.on('friendPresence', d => {
     if (route() === 'inbox/' + d.username) {
       state.inbox.threadOnline = !!d.online;
-      const el = $('#dm-presence'); if (el) el.innerHTML = presenceLabel(state.inbox.threadOnline);
+      const el = $('#dm-presence'); if (el) el.innerHTML = dmPresenceHtml();
     }
     $$('[data-friend-presence]').forEach(el => {
       if (el.dataset.friendPresence === d.username) el.innerHTML = presenceLabel(!!d.online);
@@ -258,7 +331,7 @@ function connectSocket() {
     state.chat.status = 'matched'; state.chat.partner = d.partner; state.chat.partnerOnline = true; state.chat.roomId = d.roomId;
     state.chat.msgs = []; state.chat.typing = false; state.chat.reply = null;
     if (state.user && d.usage) state.user.usage = Object.assign({}, state.user.usage, { connections: d.usage.connections });
-    toast('🎉 Connected with ' + d.partner.displayName + '!');
+    toast('Connected with ' + d.partner.displayName + '!');
     beep();
     if (isChatRoute()) render();
   });
@@ -303,19 +376,19 @@ function connectSocket() {
     if (isChatRoute()) render();
   });
   socket.on('premiumRequired', d => premiumModal((d && d.message) || 'That is a Premium-only feature.'));
-  socket.on('friendRequestSent', () => toast('🤝 Friend request sent — if they accept, you can chat again in Friends.'));
+  socket.on('friendRequestSent', () => toast('Friend request sent — if they accept, you can chat again in Friends.'));
   socket.on('friendRequestReceived', d => {
-    showModal('<div class="crown">🤝</div><h2>Friend request</h2><p><b>' + esc(d.alias || 'Stranger') +
+    showModal('<div class="crown">' + icon('users') + '</div><h2>Friend request</h2><p><b>' + esc(d.alias || 'Stranger') +
       '</b> wants to stay in touch. If you accept, you both appear in each other\'s Friends inbox.</p>' +
-      '<button class="btn btn-primary btn-block" id="friend-accept">✅ Accept</button>' +
+      '<button class="btn btn-primary btn-block" id="friend-accept">' + icon('check') + ' Accept</button>' +
       '<p class="mt"><button class="btn btn-ghost btn-sm" id="friend-decline">No thanks</button></p>');
     $('#friend-accept').addEventListener('click', () => { socket.emit('friendAccept'); closeModal(); });
     $('#friend-decline').addEventListener('click', () => { socket.emit('friendDecline'); closeModal(); });
   });
-  socket.on('friendAdded', d => toast('🤝 Friends! Find them anytime in the Friends inbox.'));
-  socket.on('chatError', d => toast('⚠️ ' + d.message));
-  socket.on('reported', () => toast('🛡️ Report sent. Our team will review it. Thank you.'));
-  socket.on('blocked', () => { state.chat.status = 'left'; state.chat.partnerOnline = false; toast('🚫 Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
+  socket.on('friendAdded', d => toast('Friends! Find them anytime in the Friends inbox.'));
+  socket.on('chatError', d => toast('' + d.message));
+  socket.on('reported', () => toast('Report sent. Our team will review it. Thank you.'));
+  socket.on('blocked', () => { state.chat.status = 'left'; state.chat.partnerOnline = false; toast('Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
   socket.on('requeue', d => { findStranger(d.prefs); });
   socket.on('channelJoined', d => {
     if (state.channels.current !== d.channel.slug) return;
@@ -352,7 +425,7 @@ function connectSocket() {
       appendDmMessage(d.message, false);
       api('/api/inbox/' + encodeURIComponent(d.from.username)).catch(() => {});
     } else {
-      toast('🤝 New friend message');
+      toast('New friend message');
       if (r === 'inbox') render();
     }
     renderChrome(route());
@@ -363,7 +436,7 @@ function connectSocket() {
   socket.on('dmRead', () => { /* thread read receipts refresh on next open */ });
   socket.on('premiumUpdated', async d => {
     try { const me = await api('/api/me'); state.user = me.user; } catch (e) { /* keep */ }
-    toast(d.vip ? '👑 Premium activated on this device!' : 'Premium has ended — chat stays unlimited and free.');
+    toast(d.vip ? '' + icon('crown') + ' Premium activated on this device!' : 'Premium has ended — chat stays unlimited and free.');
     render();
   });
   socket.on('forceLogout', d => { toast(d.reason); state.user = null; location.hash = '#/'; render(); });
@@ -416,12 +489,12 @@ function guestFormHtml() {
   return '<div class="card form-card wide setup-card"><div id="form-msg"></div>' + onlinePillHtml() +
     '<div class="row2"><label class="field">Match with<select id="guest-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
-    '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>🌍 Worldwide</option></select></label>' +
+    '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>' + icon('globe') + ' Worldwide</option></select></label>' +
     '<label class="field">My country<select id="guest-country">' + options(COUNTRIES, (u && u.country) || g.country || 'Bangladesh') + '</select></label></div>' +
     '<label class="check"><input type="checkbox" id="guest-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="center" style="margin-top:6px">' +
-    '<button id="start-text" class="btn btn-primary btn-block" style="font-size:16.5px;padding:16px">💬 Start chatting</button></div>' +
+    '<button id="start-text" class="btn btn-primary btn-block" style="font-size:16.5px;padding:16px">' + icon('chat') + ' Start chatting</button></div>' +
     '<p class="center muted setup-note">Hidden codename · Random anime avatar · Unlimited</p></div>';
 }
 function readGuestForm() {
@@ -444,7 +517,7 @@ async function startGuestChat() {
   } catch (err) {
     const box = $('#form-msg');
     if (box) box.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>';
-    else toast('⚠️ ' + err.message);
+    else toast('' + err.message);
   }
 }
 function bindHome() {
@@ -452,14 +525,14 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219k" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219l" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
     '<div class="mini-features">' +
-    '<a href="#/channels"><b># Channels</b><span>#gaming · #anime · #movies + more</span></a>' +
-    '<a href="#/inbox"><b>🤝 Friends</b><span>Keep chatting with people you click with</span></a>' +
-    '<a href="#/safety"><b>🛡️ Safety</b><span>Report & block in one tap</span></a>' +
+    '<a href="#/channels"><b>' + icon('hash') + ' Channels</b><span>#gaming · #anime · #movies + more</span></a>' +
+    '<a href="#/inbox"><b>' + icon('users') + ' Friends</b><span>Keep chatting with people you click with</span></a>' +
+    '<a href="#/safety"><b>' + icon('shield') + ' Safety</b><span>Report & block in one tap</span></a>' +
     '</div>' + footerHtml();
 }
 const COUNTRIES = ['Bangladesh', 'India', 'Pakistan', 'United States', 'United Kingdom', 'Canada', 'Australia', 'Germany', 'France', 'Brazil', 'Indonesia', 'Philippines', 'Nepal', 'Sri Lanka', 'United Arab Emirates', 'Saudi Arabia', 'Malaysia', 'Singapore', 'Japan', 'South Korea', 'Other'];
@@ -472,7 +545,7 @@ function options(list, selected, placeholder) {
 /* Discreet admin login + one-time admin claim (setup code from host env).
    There is no public account system. */
 function viewAdminLogin() {
-  return '<div class="card form-card"><h1>🛡️ Admin</h1><p class="muted">Administrator login only. Visitors chat as guests — no account needed.</p>' +
+  return '<div class="card form-card"><h1>' + icon('shield') + ' Admin</h1><p class="muted">Administrator login only. Visitors chat as guests — no account needed.</p>' +
     '<div id="form-msg"></div><form id="admin-login-form">' +
     '<label class="field">Admin email or username<input name="identifier" required autocomplete="username"></label>' +
     '<label class="field">Password<input name="password" type="password" required autocomplete="current-password"></label>' +
@@ -494,7 +567,7 @@ function bindAdminLogin() {
     try {
       const d = await post('/api/login', { identifier: f.get('identifier'), password: f.get('password'), deviceId: deviceId() });
       state.user = d.user; connectSocket(); loadInboxUnread();
-      toast('Welcome back, admin 🛡️');
+      toast('Welcome back, admin ');
       location.hash = '#/admin'; render();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
@@ -507,7 +580,7 @@ function bindAdminLogin() {
         email: f.get('email'), password: f.get('password'), deviceId: deviceId(),
       });
       state.user = d.user; connectSocket();
-      showModal('<div class="crown">👑</div><h2>You are the ADMIN</h2>' +
+      showModal('<div class="crown">' + icon('crown') + '</div><h2>You are the ADMIN</h2>' +
         '<p>Save your recovery code somewhere safe:</p><p><code class="code" style="font-size:18px">' + esc(d.recoveryCode) + '</code></p>' +
         '<p>You can now remove ADMIN_SETUP_CODE from Render Environment.</p>' +
         '<button class="btn btn-primary btn-block" onclick="closeModal()">Open Admin panel</button>');
@@ -536,13 +609,13 @@ function prefsFormHtml() {
   return '<div class="card form-card wide setup-card"><h1>Random Chat</h1>' + onlinePillHtml() +
     '<label class="field">Match with<select id="pref-scope">' +
     '<option value="bd"' + (scope === 'bd' ? ' selected' : '') + '>🇧🇩 Only Bangladesh</option>' +
-    '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>🌍 Worldwide</option></select></label>' +
+    '<option value="world"' + (scope === 'world' ? ' selected' : '') + '>' + icon('globe') + ' Worldwide</option></select></label>' +
     '<p class="muted mb">You appear under a hidden codename that changes every match.</p>' +
     '<div class="row2"><label class="field">Preferred country<select id="pref-country">' + options(COUNTRIES, p.country, 'Any country') + '</select></label>' +
     '<label class="field">Preferred language<select id="pref-language">' + options(LANGUAGES, p.language, 'Any language') + '</select></label></div>' +
     '<label class="field">Shared interests (comma separated)<input id="pref-interests" value="' + esc((p.interests || []).join(', ')) + '" placeholder="Anime, Gaming, Music"></label>' +
     '<button class="btn btn-primary btn-block" id="start-find" style="font-size:17px;padding:17px">' +
-    '⚡ Find a stranger</button>' +
+    '' + icon('zap') + ' Find a stranger</button>' +
     '<p class="center mt muted">18+ only · Be kind · <a href="#/safety" style="color:var(--blue)">Safety rules</a></p></div>';
 }
 function readPrefs() {
@@ -557,28 +630,31 @@ function readPrefs() {
 }
 function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
-    '💬</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
+    '' + icon('chat') + '</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
     '<p class="muted mt">Finding someone for you…</p>' + onlinePillHtml() +
-    '<p class="mt"><button class="next-end-btn" id="cancel-search" title="End searching">✕ End</button></p></div>';
+    '<p class="mt"><button class="next-end-btn" id="cancel-search" title="End searching">' + icon('x') + ' End</button></p></div>';
 }
 function leftHtml() {
   const p = state.chat.partner || {};
-  return '<div class="card searching" style="max-width:620px;margin:auto"><div style="font-size:60px">👋</div>' +
+  return '<div class="card searching" style="max-width:620px;margin:auto"><div class="empty-ic">' + icon('chat') + '</div>' +
     '<h2 style="font-size:26px;font-weight:900">Stranger disconnected</h2>' +
     '<p class="mt">' + presenceLabel(false) + (p.alias ? ' <span class="muted">' + esc(p.alias) + ' is offline</span>' : '') + '</p>' +
     '<p class="muted mt">That conversation ended. Ready to meet someone new?</p>' + onlinePillHtml() +
-    '<p class="mt"><button class="btn btn-primary" id="find-again" style="font-size:16px;padding:16px 32px">⚡ Find next stranger</button></p></div>';
+    '<p class="mt"><button class="btn btn-primary" id="find-again" style="font-size:16px;padding:16px 32px">' + icon('zap') + ' Find next stranger</button></p></div>';
 }
 function chatHeadHtml() {
   const p = state.chat.partner || {};
   return '<div class="chat-head"><div class="avatar-wrap">' +
-    avatarHtml(p, 'sm') + '<span id="partner-dot">' + presenceDot(state.chat.partnerOnline) + '</span></div>' +
+    avatarHtml(p, 'sm') + '</div>' +
     '<div class="who"><b>' + esc(p.alias || p.displayName || 'Stranger') + ' ' + premiumBadge(p) + '</b>' +
-    '<span id="partner-presence">' + presenceLabel(state.chat.partnerOnline) + '</span></div>' +
-    '<button class="icon-btn" id="friend-btn" title="Send friend request (Premium)">🤝</button>' +
-    '<button class="icon-btn" id="chat-settings-btn" title="Chat settings">⚙️</button>' +
-    '<button class="icon-btn" id="report-btn" title="Report">🚩</button>' +
-    '<button class="icon-btn" id="block-btn" title="Block">🚫</button></div>';
+    '<span class="head-sub">' + countryHtml(p) + (p.country ? '<span class="head-sep">·</span>' : '') +
+    '<span id="partner-presence">' + presenceLabel(state.chat.partnerOnline) + '</span></span></div>' +
+    '<button class="icon-btn" id="friend-btn" title="Send friend request (Premium)">' + icon('userPlus') + '</button>' +
+    overflowHtml('chat-menu', [
+      { act: 'settings', icon: 'sliders', label: 'Chat settings' },
+      { act: 'report', icon: 'flag', label: 'Report' },
+      { act: 'block', icon: 'ban', label: 'Block', danger: true },
+    ]) + '</div>';
 }
 function viewChat() {
   const c = state.chat;
@@ -586,14 +662,14 @@ function viewChat() {
   if (c.status === 'left') return leftHtml();
   if (c.status !== 'matched') return prefsFormHtml();
   return '<div class="chat-shell">' + chatHeadHtml() +
-    '<div class="messages" id="messages"><div class="sys-msg">🎉 You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ⏭ Next for a new stranger · hold it to end chat</span></div></div>' +
+    '<div class="messages" id="messages"><div class="sys-msg">' + icon('sparkles') + ' You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ' + icon('skip') + ' Next for a new stranger · hold it to end chat</span></div></div>' +
     '<div id="picker-slot"></div><div id="chat-reply-slot"></div>' +
-    '<div class="composer"><button class="next-end-btn" id="next-end-btn" title="Next stranger — hold to end chat">⏭ Next</button>' +
-    '<button class="icon-btn" id="sticker-btn" title="Stickers">🎨</button>' +
-    '<button class="icon-btn" id="image-btn" title="Send image">🖼️</button>' +
+    '<div class="composer"><button class="next-end-btn" id="next-end-btn" title="Next stranger — hold to end chat">' + icon('skip') + ' Next</button>' +
+    '<button class="icon-btn" id="sticker-btn" title="Stickers">' + icon('sticker') + '</button>' +
+    '<button class="icon-btn" id="image-btn" title="Send image">' + icon('image') + '</button>' +
     '<input type="file" id="image-input" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">' +
     '<textarea id="composer-input" rows="1" placeholder="Type a message…" maxlength="1000"></textarea>' +
-    '<button class="send-btn" id="send-btn" title="Send">➤</button></div></div>';
+    '<button class="send-btn" id="send-btn" title="Send">' + icon('send') + '</button></div></div>';
 }
 function msgHtml(msg, mine) {
   let inner = '';
@@ -676,7 +752,7 @@ function bindChatCommon() {
     const prefs = readPrefs();
     try {
       await ensureGuest({ country: prefs.country || 'Bangladesh', countryScope: prefs.countryScope });
-    } catch (err) { toast('⚠️ ' + err.message); return; }
+    } catch (err) { toast('' + err.message); return; }
     findStranger(prefs);
   });
   const cancel = $('#cancel-search');
@@ -686,7 +762,7 @@ function bindChatCommon() {
     findStranger(state.chat.prefs || {});
   });
   /* One bottom button for Next + End: tap = next stranger, hold = end chat.
-     On the searching screen the same button reads "✕ End" (cancel-search). */
+     On the searching screen the same button reads "End" (cancel-search). */
   const nextEnd = $('#next-end-btn');
   if (nextEnd) {
     let holdTimer = null, held = false;
@@ -697,7 +773,7 @@ function bindChatCommon() {
     };
     nextEnd.addEventListener('pointerdown', () => {
       held = false;
-      holdTimer = setTimeout(() => { held = true; nextEnd.textContent = '✕ End'; endChat(); }, 600);
+      holdTimer = setTimeout(() => { held = true; nextEnd.innerHTML = icon('x') + ' End'; endChat(); }, 600);
     });
     ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
       nextEnd.addEventListener(ev, () => clearTimeout(holdTimer)));
@@ -707,17 +783,16 @@ function bindChatCommon() {
       state.socket.emit('nextStranger'); state.chat.status = 'searching'; render();
     });
   }
-  const report = $('#report-btn');
-  if (report) report.addEventListener('click', reportModal);
-  const block = $('#block-btn');
-  if (block) block.addEventListener('click', () => {
-    showModal('<div class="crown">🚫</div><h2>Block this stranger?</h2><p>You will never be matched with them again, and this chat will end.</p>' +
+  bindOverflow('chat-menu', {
+    settings: chatSettingsModal,
+    report: reportModal,
+    block: () => {
+    showModal('<div class="crown">' + icon('ban') + '</div><h2>Block this stranger?</h2><p>You will never be matched with them again, and this chat will end.</p>' +
       '<button class="btn btn-danger btn-block" id="confirm-block">Block & end chat</button>' +
       '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
     $('#confirm-block').addEventListener('click', () => { state.socket.emit('block'); closeModal(); });
+    },
   });
-  const settings = $('#chat-settings-btn');
-  if (settings) settings.addEventListener('click', chatSettingsModal);
   const friendBtn = $('#friend-btn');
   if (friendBtn) friendBtn.addEventListener('click', () => {
     if (!state.chat.partner) return;
@@ -726,7 +801,7 @@ function bindChatCommon() {
   });
 }
 function reportModal() {
-  showModal('<div class="crown">🚩</div><h2>Report this stranger</h2>' +
+  showModal('<div class="crown">' + icon('flag') + '</div><h2>Report this stranger</h2>' +
     '<p>Moderators will review a short snapshot of this conversation. False reports may affect your guest access.</p>' +
     '<label class="field" style="text-align:left">Reason<select id="report-reason">' +
     '<option>Inappropriate / sexual content</option><option>Harassment or hate</option><option>Spam or scam</option>' +
@@ -740,13 +815,13 @@ function reportModal() {
   });
 }
 function chatSettingsModal() {
-  showModal('<h2 style="margin-top:0">⚙️ Chat settings</h2>' +
+  showModal('<h2 style="margin-top:0">' + icon('sliders') + ' Chat settings</h2>' +
     '<label class="field" style="text-align:left">Theme<select id="cs-theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>' +
     '<label class="field" style="text-align:left">Wallpaper<select id="cs-wall"><option value="none">None</option><option value="nebula">Nebula</option><option value="sunset">Sunset</option><option value="ocean">Ocean</option></select></label>' +
     '<label class="field" style="text-align:left">Font size<select id="cs-font"><option value="14">Small</option><option value="16">Medium</option><option value="18">Large</option><option value="20">Extra large</option></select></label>' +
     '<label class="check"><input type="checkbox" id="cs-sound"><span>Message sounds</span></label>' +
     '<label class="check"><input type="checkbox" id="cs-notif"><span>Browser notifications for new messages</span></label>' +
-    '<button class="btn btn-ghost btn-block" id="cs-clear">🧹 Clear chat (this device only)</button>' +
+    '<button class="btn btn-ghost btn-block" id="cs-clear">' + icon('eraser') + ' Clear chat (this device only)</button>' +
     '<p class="mt"><button class="btn btn-primary btn-block" onclick="closeModal()">Done</button></p>');
   $('#cs-theme').value = ui.theme; $('#cs-wall').value = ui.wallpaper; $('#cs-font').value = String(ui.font);
   $('#cs-sound').checked = ui.sound; $('#cs-notif').checked = ui.notifications;
@@ -790,7 +865,7 @@ function bindChat() {
   $('#image-input').addEventListener('change', e => {
     const file = e.target.files[0];
     if (!file) return;
-    if (file.size > 650000) { toast('⚠️ Image too large (max ~650KB).'); return; }
+    if (file.size > 650000) { toast('Image too large (max ~650KB).'); return; }
     const reader = new FileReader();
     reader.onload = () => sendChat('image', reader.result);
     reader.readAsDataURL(file);
@@ -820,7 +895,7 @@ function togglePicker(kind) {
     const body = $('#picker-body', slot);
     if (cat === 'GIF') {
       if (!state.config.gifEnabled) {
-        body.innerHTML = '<p class="muted">GIF search needs a Tenor API key (admin: add TENOR_API_KEY). Animated stickers work right now ✨</p>';
+        body.innerHTML = '<p class="muted">GIF search needs a Tenor API key (admin: add TENOR_API_KEY). Animated stickers work right now ' + icon('sparkles') + '</p>';
         return;
       }
       body.innerHTML = '<div style="display:flex;gap:9px;margin-bottom:12px"><input id="gif-q" placeholder="Search GIFs…" style="flex:1;background:var(--card);border:1px solid var(--border);border-radius:13px;padding:11px 14px;color:var(--text)">' +
@@ -830,7 +905,7 @@ function togglePicker(kind) {
           const d = await api('/api/gif?q=' + encodeURIComponent($('#gif-q').value || 'funny'));
           $('#gif-results').innerHTML = d.gifs.map(g => '<img src="' + esc(g) + '" data-gif="' + esc(g) + '" alt="GIF">').join('') || '<p class="muted">No GIFs found.</p>';
           $$('[data-gif]', body).forEach(img => img.addEventListener('click', () => { sendChat('gif', img.dataset.gif); togglePicker('stickers'); }));
-        } catch (err) { toast('⚠️ ' + err.message); }
+        } catch (err) { toast('' + err.message); }
       };
       $('#gif-go').addEventListener('click', load);
       load();
@@ -839,7 +914,7 @@ function togglePicker(kind) {
     const list = cat === 'Premium 👑' ? PREMIUM_STICKERS : STICKERS[cat];
     body.innerHTML = '<div class="picker-grid">' + list.map(s => {
       const vipOnly = s.startsWith('vip-');
-      return '<button data-sticker="' + esc(s) + '">' + esc(s.replace(/^vip-/, '')) + (vipOnly && !(state.user && state.user.vip) ? '<span class="lock">🔒</span>' : '') + '</button>';
+      return '<button data-sticker="' + esc(s) + '">' + esc(s.replace(/^vip-/, '')) + (vipOnly && !(state.user && state.user.vip) ? '<span class="lock">' + icon('lock') + '</span>' : '') + '</button>';
     }).join('') + '</div>';
     $$('[data-sticker]', body).forEach(b => b.addEventListener('click', () => {
       if (b.dataset.sticker.startsWith('vip-') && !(state.user && (state.user.vip || state.user.role === 'admin'))) return premiumModal('Exclusive stickers are a Premium feature.');
@@ -856,46 +931,46 @@ function viewProfile() {
   const u = state.user;
   return '<div class="card form-card wide center">' + avatarHtml(u, 'lg') +
     '<h1 class="mt">' + esc(u.guestCode || u.username) + ' ' + premiumBadge(u) + '</h1>' +
-    '<p class="muted">Your random anime avatar 🎌<br>Guest since ' + fmtDate(u.createdAt) +
+    '<p class="muted">Your random anime avatar ' + icon('sparkles') + '<br>Guest since ' + fmtDate(u.createdAt) +
     (u.vip ? ' · <span style="color:var(--gold);font-weight:800">Premium until ' + fmtDate(u.vipUntil) + '</span>' : ' · Free guest') + '</p>' +
     '<p class="muted">No profiles here — nobody can view your profile, and you cannot view anyone else\'s. ' +
     'In random chat you appear under a hidden codename with this avatar.</p>' +
-    '<p class="mt"><a class="btn btn-primary" href="#/chat">💬 Start chatting</a></p>' +
-    '<p class="center mt"><a href="#/settings" style="color:var(--blue)">⚙️ Appearance & guest identity</a></p></div>';
+    '<p class="mt"><a class="btn btn-primary" href="#/chat">' + icon('chat') + ' Start chatting</a></p>' +
+    '<p class="center mt"><a href="#/settings" style="color:var(--blue)">' + icon('sliders') + ' Appearance & guest identity</a></p></div>';
 }
 function bindProfile() {}
 function viewPremium() {
   const u = state.user;
   const tg = state.config.telegramUrl;
-  return '<div class="premium-banner" style="margin-top:10px"><div style="font-size:58px">👑</div>' +
+  return '<div class="premium-banner" style="margin-top:10px"><div style="font-size:58px">' + icon('crown') + '</div>' +
     '<h2>Unlock the Full Stranger Experience</h2>' +
     '<p>Chat is unlimited for everyone. Upgrade to Premium to send friend requests, message specific users, get priority matchmaking, exclusive stickers, and the Premium badge.</p>' +
-    (u && u.vip ? '<p style="color:var(--gold);font-weight:900;font-size:18px">👑 You are Premium until ' + fmtDate(u.vipUntil) + '</p>' : '') +
-    (tg ? '<a class="btn btn-gold" target="_blank" rel="noopener" href="' + esc(tg) + '" style="font-size:18px;padding:18px 36px">✈️ Buy Now Premium</a>'
+    (u && u.vip ? '<p style="color:var(--gold);font-weight:900;font-size:18px">' + icon('crown') + ' You are Premium until ' + fmtDate(u.vipUntil) + '</p>' : '') +
+    (tg ? '<a class="btn btn-gold" target="_blank" rel="noopener" href="' + esc(tg) + '" style="font-size:18px;padding:18px 36px">' + icon('send') + ' Buy Now Premium</a>'
       : '<button class="btn btn-gold" id="premium-tg-missing" style="font-size:18px;padding:18px 36px">Buy Now Premium</button>') +
     '<p style="margin-top:16px;font-size:13.5px">' +
     (tg ? 'Tap Buy Now Premium and you will be taken to our administrator on Telegram (@demosbro). Deal there and send your guest code below — Premium is activated on this device, no account needed.'
         : 'Premium is sold by our administrator on Telegram (@demosbro) — send your guest code below.') + '</p></div>' +
     '<div class="grid grid-2 mt">' +
-    '<div class="card"><h3>Free</h3><p>✅ Unlimited random text chat<br>✅ Unlimited connections & messages<br>✅ Basic stickers & emoji<br>✅ Accept friend requests & message friends free<br>🔒 Cannot send friend requests<br>🔒 Cannot message specific users first</p></div>' +
-    '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>👑 Premium</h3><p>✅ Everything in Free, still unlimited<br>✅ Send friend requests 🤝<br>✅ Message specific users first<br>✅ Priority matchmaking<br>✅ Exclusive stickers · Ad-free · Premium badge</p></div></div>' +
+    '<div class="card"><h3>Free</h3><p>' + icon('check') + ' Unlimited random text chat<br>' + icon('check') + ' Unlimited connections & messages<br>' + icon('check') + ' Basic stickers & emoji<br>' + icon('check') + ' Accept friend requests & message friends free<br>' + icon('lock') + ' Cannot send friend requests<br>' + icon('lock') + ' Cannot message specific users first</p></div>' +
+    '<div class="card" style="border-color:rgba(251,191,36,.55)"><h3>' + icon('crown') + ' Premium</h3><p>' + icon('check') + ' Everything in Free, still unlimited<br>' + icon('check') + ' Send friend requests ' + icon('users') + '<br>' + icon('check') + ' Message specific users first<br>' + icon('check') + ' Priority matchmaking<br>' + icon('check') + ' Exclusive stickers · Ad-free · Premium badge</p></div></div>' +
     (u && u.guestCode
       ? '<div class="card center mt"><h3>Your guest code</h3><p><code class="code" style="font-size:24px;letter-spacing:2px">' + esc(u.guestCode) + '</code></p>' +
         '<p class="muted">Send this code to the admin on Telegram after paying, or enter a Premium code below. ' +
         'Premium is tied to this browser — clearing browser data creates a new guest.</p>' +
-        '<button class="btn btn-ghost btn-sm" id="copy-guest-code">📋 Copy guest code</button></div>'
+        '<button class="btn btn-ghost btn-sm" id="copy-guest-code">' + icon('copy') + ' Copy guest code</button></div>'
       : '<div class="card center mt"><h3>Your guest code</h3><p class="muted">Start chatting once and your guest code appears here — no signup needed.</p>' +
-        '<p class="mt"><a class="btn btn-primary" href="#/">💬 Start chatting</a></p></div>') +
+        '<p class="mt"><a class="btn btn-primary" href="#/">' + icon('chat') + ' Start chatting</a></p></div>') +
     (u
-      ? '<div class="card form-card mt"><h1 style="font-size:24px">🎟️ Activate Premium code</h1><p class="muted">Enter the code you received from the administrator.</p>' +
+      ? '<div class="card form-card mt"><h1 style="font-size:24px">' + icon('ticket') + ' Activate Premium code</h1><p class="muted">Enter the code you received from the administrator.</p>' +
         '<div id="form-msg"></div><form id="redeem-form"><label class="field">Premium code<input name="code" required placeholder="SX-PREMIUM-2026-XXXXXX" style="text-transform:uppercase;letter-spacing:2px;text-align:center;font-weight:800"></label>' +
-        '<button class="btn btn-gold btn-block" type="submit">Activate Premium 👑</button></form></div>'
+        '<button class="btn btn-gold btn-block" type="submit">Activate Premium ' + icon('crown') + '</button></form></div>'
       : '') + footerHtml();
 }
 function bindPremium() {
   const copyBtn = $('#copy-guest-code');
   if (copyBtn) copyBtn.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(state.user.guestCode); toast('📋 Guest code copied'); }
+    try { await navigator.clipboard.writeText(state.user.guestCode); toast('Guest code copied'); }
     catch (e) { toast(state.user.guestCode); }
   });
   const missing = $('#premium-tg-missing');
@@ -907,7 +982,7 @@ function bindPremium() {
     try {
       const d = await post('/api/premium/redeem', { code: f.get('code') });
       state.user = d.user;
-      showModal('<div class="crown">👑</div><h2>Premium Activated!</h2><p>' + esc(d.message) + '<br>Premium until <b>' + fmtDate(d.user.vipUntil) + '</b>.</p>' +
+      showModal('<div class="crown">' + icon('crown') + '</div><h2>Premium Activated!</h2><p>' + esc(d.message) + '<br>Premium until <b>' + fmtDate(d.user.vipUntil) + '</b>.</p>' +
         '<a class="btn btn-gold btn-block" href="#/chat" onclick="closeModal()">Start chatting as Premium</a>');
       render();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
@@ -916,7 +991,7 @@ function bindPremium() {
 function viewSettings() {
   const u = state.user;
   const isAdmin = u && u.role === 'admin';
-  return '<div class="card form-card"><h1>⚙️ Settings</h1><p class="muted">Appearance, notifications and guest identity.</p>' +
+  return '<div class="card form-card"><h1>' + icon('sliders') + ' Settings</h1><p class="muted">Appearance, notifications and guest identity.</p>' +
     (u ? '<p class="mb">' + avatarHtml(u, 'sm') + ' Guest code: <b>' + esc(u.guestCode || u.username) + '</b></p>' : '') +
     '<label class="field">Theme<select id="set-theme"><option value="dark">Dark (premium)</option><option value="light">Light</option></select></label>' +
     '<label class="field">Chat wallpaper<select id="set-wall"><option value="none">None</option><option value="nebula">Nebula</option><option value="sunset">Sunset</option><option value="ocean">Ocean</option></select></label>' +
@@ -949,7 +1024,7 @@ function bindSettings() {
       localStorage.removeItem('sx_guest');
       state.user = null;
       if (state.socket) { state.socket.disconnect(); state.socket = null; }
-      toast('Guest identity deleted. Take care 👋');
+      toast('Guest identity deleted. Take care ');
       location.hash = '#/'; render();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
@@ -981,13 +1056,13 @@ async function bindInbox() {
     list.innerHTML = d.conversations.length ? d.conversations.map(c =>
       '<a class="card dm-row" href="#/inbox/' + esc(c.user.username) + '">' + avatarHtml(c.user, 'sm') +
       '<span class="dm-main"><b>' + esc(c.user.displayName) + ' ' + premiumBadge(c.user) + '</b>' +
-      '<span data-friend-presence="' + esc(c.user.username) + '">' + presenceLabel(!!c.user.online) + '</span>' +
+      countryHtml(c.user) + '<span data-friend-presence="' + esc(c.user.username) + '">' + presenceLabel(!!c.user.online) + '</span>' +
       '<span class="muted dm-last">' + (c.lastMessage.mine ? 'You: ' : '') + esc(c.lastMessage.body) + '</span></span>' +
       '<span class="dm-side"><span class="muted" style="font-size:12px">' + fmtDate(c.updatedAt) + '</span>' +
       (c.unread ? '<span class="pill pill-gold">' + c.unread + ' new</span>' : '') +
       (c.blocked ? '<span class="pill pill-red">Blocked</span>' : '') + '</span></a>').join('')
-      : '<div class="card center"><div style="font-size:48px">🤝</div><h3>No friends yet</h3><p>Premium members can send friend requests in random chat 🤝 — accept one and they appear here. Sending requests is a Premium feature.</p>' +
-        '<p class="mt"><a class="btn btn-primary" href="#/chat">💬 Start chatting</a></p></div>';
+      : '<div class="card center"><div style="font-size:48px">' + icon('users') + '</div><h3>No friends yet</h3><p>Premium members can send friend requests in random chat ' + icon('users') + ' — accept one and they appear here. Sending requests is a Premium feature.</p>' +
+        '<p class="mt"><a class="btn btn-primary" href="#/chat">' + icon('chat') + ' Start chatting</a></p></div>';
   } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
 }
 function dmMsgHtml(m, mine) {
@@ -1008,7 +1083,7 @@ function bindDmMsgEl(el, m, mine, username) {
         const d = await post('/api/inbox/' + encodeURIComponent(username) + '/messages/' + encodeURIComponent(m.id) + '/reaction', { emoji });
         m.reactions = d.reactions;
         updateReactionsEl(document.querySelector('[data-dmid="' + m.id + '"]'), m);
-      } catch (err) { toast('⚠️ ' + err.message); }
+      } catch (err) { toast('' + err.message); }
     },
   });
 }
@@ -1033,16 +1108,22 @@ function renderDmTyping() {
     box.scrollTop = box.scrollHeight;
   } else if (!state.inbox.typing && existing) existing.remove();
 }
+function dmPresenceHtml() {
+  const u = state.inbox.threadUser || {};
+  return countryHtml(u) + (u.country ? '<span class="head-sep">·</span>' : '') + presenceLabel(state.inbox.threadOnline);
+}
 function viewDmThread(username) {
   return '<div class="chat-shell"><div class="chat-head">' +
-    '<a class="icon-btn" href="#/inbox" title="Back to inbox" style="text-decoration:none">←</a>' +
+    '<a class="icon-btn" href="#/inbox" title="Back to inbox" style="text-decoration:none">' + icon('arrowLeft') + '</a>' +
     '<div class="who"><b id="dm-title">' + esc(username) + '</b><span id="dm-presence">' + presenceLabel(false) + '</span></div>' +
-    '<button class="icon-btn" id="dm-report-btn" title="Report">🚩</button>' +
-    '<button class="icon-btn" id="dm-block-btn" title="Block">🚫</button></div>' +
+    overflowHtml('dm-menu', [
+      { act: 'report', icon: 'flag', label: 'Report' },
+      { act: 'block', icon: 'ban', label: 'Block', danger: true },
+    ]) + '</div>' +
     '<div class="messages" id="dm-messages"><div class="sys-msg">Loading…</div></div>' +
     '<div id="dm-reply-slot"></div>' +
     '<div class="composer"><textarea id="dm-input" rows="1" placeholder="Write a message…" maxlength="1000"></textarea>' +
-    '<button class="send-btn" id="dm-send" title="Send">➤</button></div></div>';
+    '<button class="send-btn" id="dm-send" title="Send">' + icon('send') + '</button></div></div>';
 }
 async function bindDmThread(username) {
   const box = $('#dm-messages');
@@ -1055,15 +1136,15 @@ async function bindDmThread(username) {
     state.inbox.blocked = d.blocked;
     $('#dm-title').innerHTML = avatarHtml(d.user, 'sm') + ' ' + esc(d.user.displayName) + ' ' + premiumBadge(d.user);
     state.inbox.threadOnline = !!d.user.online;
-    $('#dm-presence').innerHTML = presenceLabel(state.inbox.threadOnline);
+    $('#dm-presence').innerHTML = dmPresenceHtml();
     box.innerHTML = d.messages.length
       ? d.messages.map(m => dmMsgHtml(m, m.mine)).join('')
-      : '<div class="sys-msg">🤝 Say hi to ' + esc(d.user.displayName) + '!</div>';
+      : '<div class="sys-msg">' + icon('users') + ' Say hi to ' + esc(d.user.displayName) + '!</div>';
     d.messages.forEach(m => bindDmMsgEl(box.querySelector('[data-dmid="' + m.id + '"]'), m, m.mine, username));
     box.scrollTop = box.scrollHeight;
     loadInboxUnread();
     if (d.blocked) {
-      box.insertAdjacentHTML('beforeend', '<div class="sys-msg">🚫 Blocked — you cannot message this user.</div>');
+      box.insertAdjacentHTML('beforeend', '<div class="sys-msg">' + icon('ban') + ' Blocked — you cannot message this user.</div>');
       $('#dm-input').disabled = true; $('#dm-send').disabled = true;
     } else if (!d.canSend) {
       premiumModal('Messaging specific users first is a Premium feature. Friends can always message each other free.');
@@ -1096,22 +1177,22 @@ async function bindDmThread(username) {
       appendDmMessage(d.message, true, username);
     } catch (err) {
       if (/Premium feature/.test(err.message)) premiumModal(err.message);
-      else toast('⚠️ ' + err.message);
+      else toast('' + err.message);
     }
   };
   $('#dm-send').addEventListener('click', doSend);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
-  $('#dm-block-btn').addEventListener('click', () => {
-    showModal('<div class="crown">🚫</div><h2>Block ' + esc(username) + '?</h2><p>They cannot message you or match with you again.</p>' +
+  const dmBlock = () => {
+    showModal('<div class="crown">' + icon('ban') + '</div><h2>Block ' + esc(username) + '?</h2><p>They cannot message you or match with you again.</p>' +
       '<button class="btn btn-danger btn-block" id="dm-confirm-block">Block user</button>' +
       '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
     $('#dm-confirm-block').addEventListener('click', async () => {
-      try { await post('/api/inbox/' + encodeURIComponent(username) + '/block'); toast('🚫 Blocked.'); closeModal(); location.hash = '#/inbox'; }
-      catch (err) { toast('⚠️ ' + err.message); }
+      try { await post('/api/inbox/' + encodeURIComponent(username) + '/block'); toast('Blocked.'); closeModal(); location.hash = '#/inbox'; }
+      catch (err) { toast('' + err.message); }
     });
-  });
-  $('#dm-report-btn').addEventListener('click', () => {
-    showModal('<div class="crown">🚩</div><h2>Report ' + esc(username) + '</h2>' +
+  };
+  const dmReport = () => {
+    showModal('<div class="crown">' + icon('flag') + '</div><h2>Report ' + esc(username) + '</h2>' +
       '<p>Moderators will review this conversation.</p>' +
       '<label class="field" style="text-align:left">Reason<select id="dm-report-reason">' +
       '<option>Inappropriate / sexual content</option><option>Harassment or hate</option><option>Spam or scam</option>' +
@@ -1123,10 +1204,11 @@ async function bindDmThread(username) {
       try {
         await post('/api/inbox/' + encodeURIComponent(username) + '/report',
           { reason: $('#dm-report-reason').value, details: $('#dm-report-details').value });
-        toast('🛡️ Report sent. Thank you.'); closeModal();
-      } catch (err) { toast('⚠️ ' + err.message); }
+        toast('Report sent. Thank you.'); closeModal();
+      } catch (err) { toast('' + err.message); }
     });
-  });
+  };
+  bindOverflow('dm-menu', { report: dmReport, block: dmBlock });
 }
 
 
@@ -1146,19 +1228,19 @@ async function bindChannels() {
     state.channels.list = d.channels;
     list.innerHTML = '<div class="grid grid-3">' + d.channels.map(c =>
       '<a class="card channel-card" href="#/channels/' + esc(c.slug) + '">' +
-      '<div class="icon">' + esc(c.icon) + '</div>' +
+      '<div class="icon">' + channelIcon(c.slug) + '</div>' +
       '<h3>#' + esc(c.name) + '</h3><p>' + esc(c.description) + '</p>' +
       '<p class="channel-presence">' + presenceDot(c.presence > 0) + esc(presenceText(c.presence)) + '</p></a>').join('') + '</div>';
   } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
 }
 function viewChannelGate(slug) {
   const g = guestStore();
-  return '<div class="card form-card wide"><h1>📢 #' + esc(slug) + '</h1>' +
+  return '<div class="card form-card wide"><h1>' + icon('megaphone') + ' #' + esc(slug) + '</h1>' +
     '<p class="muted">No signup — confirm you are 18+ and enter the channel as a guest under a hidden codename.</p>' +
     '<div id="form-msg"></div>' +
     '<label class="check"><input type="checkbox" id="channel-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
-    '<button class="btn btn-primary btn-block" id="channel-enter" style="font-size:16px;padding:16px">📢 Enter #' + esc(slug) + '</button>' +
+    '<button class="btn btn-primary btn-block" id="channel-enter" style="font-size:16px;padding:16px">' + icon('megaphone') + ' Enter #' + esc(slug) + '</button>' +
     '<p class="center mt muted"><a href="#/channels" style="color:var(--blue)">← All channels</a></p></div>';
 }
 function bindChannelGate(slug) {
@@ -1175,11 +1257,11 @@ function channelMsgHtml(m) {
   return '<div class="channel-msg' + (m.mine ? ' mine' : '') + '" data-cmid="' + esc(m.id) + '">' +
     '<div class="avatar-wrap">' + (m.avatar ? '<img class="avatar sm" src="' + esc(m.avatar) + '" alt="">' : '<div class="avatar-fallback sm">' + initial + '</div>') +
     '<span data-alias-dot="' + esc(m.alias) + '">' + presenceDot(!!m.online) + '</span></div>' +
-    '<div class="channel-msg-main"><div class="channel-msg-head"><b>' + esc(m.alias) + '</b>' +
-    (m.vip ? ' <span class="premium-badge">👑 Premium</span>' : '') +
+    '<div class="channel-msg-main"><div class="channel-msg-head"><b>' + esc(m.alias) + '</b>' + countryHtml(m) +
+    (m.vip ? ' <span class="premium-badge">' + icon('crown') + ' Premium</span>' : '') +
     (m.mine ? ' <span class="pill pill-grey">You</span>' : '') +
     '<span class="channel-time">' + fmtTime(m.at) + '</span>' +
-    (m.mine ? '' : '<button class="channel-report" data-report-msg="' + esc(m.id) + '" title="Report this message">🚩</button>') +
+    (m.mine ? '' : '<button class="channel-report" data-report-msg="' + esc(m.id) + '" title="Report this message">' + icon('flag') + '</button>') +
     msgActionsHtml() +
     '</div>' + quoteHtml(m.quote) + '<div class="channel-msg-body">' + esc(m.body).replace(/\n/g, '<br>') + '</div>' +
     reactionsHtml(m.reactions) + '</div></div>';
@@ -1207,7 +1289,7 @@ function bindChannelMsgEl(el, m) {
       const input = $('#channel-input'); if (input) input.focus();
     },
     onReact: emoji => state.socket.emit('channelReaction', { messageId: m.id, emoji },
-      res => { if (res && !res.ok) toast('⚠️ ' + res.error); }),
+      res => { if (res && !res.ok) toast('' + res.error); }),
   });
 }
 function renderChannelReplyBar() {
@@ -1220,7 +1302,7 @@ function bindChannelReportButtons(root) {
     b.dataset.bound = '1';
     b.addEventListener('click', () => {
       const msgId = b.dataset.reportMsg;
-      showModal('<div class="crown">🚩</div><h2>Report this message</h2>' +
+      showModal('<div class="crown">' + icon('flag') + '</div><h2>Report this message</h2>' +
         '<p>Moderators will review it. False reports may affect your guest access.</p>' +
         '<label class="field" style="text-align:left">Reason<select id="channel-report-reason">' +
         '<option>Inappropriate / sexual content</option><option>Harassment or hate</option><option>Spam or scam</option>' +
@@ -1232,7 +1314,7 @@ function bindChannelReportButtons(root) {
         connectSocket();
         state.socket.emit('channelReport',
           { messageId: msgId, reason: $('#channel-report-reason').value, details: $('#channel-report-details').value },
-          res => { if (res && !res.ok) toast('⚠️ ' + res.error); });
+          res => { if (res && !res.ok) toast('' + res.error); });
         closeModal();
       });
     });
@@ -1242,23 +1324,32 @@ function viewChannel(slug) {
   const info = state.channels.info && state.channels.info.slug === slug ? state.channels.info : null;
   const msgs = state.channels.current === slug ? state.channels.messages : [];
   return '<div class="chat-shell"><div class="chat-head">' +
-    '<a class="icon-btn" href="#/channels" title="All channels" style="text-decoration:none">←</a>' +
-    '<div class="who"><b>' + (info ? esc(info.icon) + ' #' + esc(info.name) : '#' + esc(slug)) + '</b>' +
+    '<a class="icon-btn" href="#/channels" title="All channels" style="text-decoration:none">' + icon('arrowLeft') + '</a>' +
+    '<div class="who"><b>' + channelIcon(slug) + ' #' + esc(info ? info.name : slug) + '</b>' +
     '<span id="channel-presence">' + presenceDot((state.channels.current === slug ? state.channels.presence : 0) > 0) + esc(presenceText(state.channels.current === slug ? state.channels.presence : 0)) + '</span></div>' +
-    '<a class="btn btn-ghost btn-sm" href="#/chat">💬 Random chat</a></div>' +
+    overflowHtml('channel-menu', [
+      { act: 'random', icon: 'chat', label: 'Random chat' },
+      { act: 'all', icon: 'hash', label: 'All channels' },
+      { act: 'settings', icon: 'sliders', label: 'Chat settings' },
+    ]) + '</div>' +
     '<div class="messages channel-messages" id="channel-messages">' +
-    '<div class="sys-msg">📢 Welcome to #' + esc(slug) + ' — group chat for everyone. You are ' +
+    '<div class="sys-msg">' + icon('megaphone') + ' Welcome to #' + esc(slug) + ' — group chat for everyone. You are ' +
     esc(state.channels.alias || 'a hidden codename') + ' here. 18+ only, be kind, no spam, never share personal info.</div>' +
     (msgs.length ? msgs.map(channelMsgHtml).join('')
-      : '<div class="sys-msg" id="channel-empty">No messages yet — say hi and start the আড্ডা! 👋</div>') +
+      : '<div class="sys-msg" id="channel-empty">No messages yet — say hi and start the আড্ডা! </div>') +
     '</div><div class="channel-typing" id="channel-typing"></div>' +
     '<div id="channel-picker-slot"></div><div id="channel-reply-slot"></div>' +
-    '<div class="composer"><button class="icon-btn" id="channel-emoji-btn" title="Emoji">😀</button>' +
+    '<div class="composer"><button class="icon-btn" id="channel-emoji-btn" title="Emoji">' + icon('smile') + '</button>' +
     '<textarea id="channel-input" rows="1" placeholder="Message #' + esc(slug) + '…" maxlength="500"></textarea>' +
-    '<button class="send-btn" id="channel-send" title="Send">➤</button></div></div>';
+    '<button class="send-btn" id="channel-send" title="Send">' + icon('send') + '</button></div></div>';
 }
 function bindChannel(slug) {
   connectSocket();
+  bindOverflow('channel-menu', {
+    random: () => { location.hash = '#/chat'; },
+    all: () => { location.hash = '#/channels'; },
+    settings: chatSettingsModal,
+  });
   const box = $('#channel-messages');
   if (box) box.scrollTop = box.scrollHeight;
   bindChannelReportButtons(box);
@@ -1271,7 +1362,7 @@ function bindChannel(slug) {
     state.channels.info = null; state.channels.alias = '';
     state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = ''; state.channels.reply = null;
     state.socket.emit('channelJoin', { slug }, res => {
-      if (res && !res.ok) { toast('⚠️ ' + res.error); location.hash = '#/channels'; }
+      if (res && !res.ok) { toast('' + res.error); location.hash = '#/channels'; }
     });
   }
   const input = $('#channel-input');
@@ -1289,7 +1380,7 @@ function bindChannel(slug) {
     state.socket.emit('channelTyping', { typing: false });
     const reply = state.channels.reply;
     state.socket.emit('channelMessage', { slug, body: text, replyTo: reply ? reply.id : undefined }, res => {
-      if (res && !res.ok) { toast('⚠️ ' + res.error); input.value = text; }
+      if (res && !res.ok) { toast('' + res.error); input.value = text; }
       else { state.channels.reply = null; renderChannelReplyBar(); }
     });
   };
@@ -1316,13 +1407,13 @@ function leaveChannelIfNeeded(nextRoute) {
 
 /* ---------------- legal / safety / contact ---------------- */
 function viewSafety() {
-  return '<div class="prose"><h1>🛡️ Safety Center</h1>' +
+  return '<div class="prose"><h1>' + icon('shield') + ' Safety Center</h1>' +
     '<p>AnonChatBD is for adults only (18+). Random chat is fun when everyone behaves — here is how to stay safe.</p>' +
     '<h2>Golden rules</h2><ul><li>Never share your full name, address, phone number, school/workplace, or financial details.</li>' +
     '<li>Strangers may not be who they claim. Do not send money or gift cards to anyone you meet here.</li>' +
     '<li>Images you receive start blurred — only reveal what you are comfortable seeing.</li>' +
     '<li>Never move a chat to another app just because a stranger asks — scammers do this.</li></ul>' +
-    '<h2>Report & block</h2><p>Tap 🚩 to report or 🚫 to block at any time during a chat. Blocked users can never match you again. ' +
+    '<h2>Report & block</h2><p>Tap ' + icon('flag') + ' to report or ' + icon('ban') + ' to block at any time during a chat. Blocked users can never match you again. ' +
     'Reports include a short conversation snapshot so moderators can act. Guests that break the rules are suspended or banned by device and IP.</p>' +
     '<h2>Zero tolerance</h2><p>Child safety violations, threats, harassment, hate, scams and non-consensual sexual content lead to immediate bans and, where required, reports to authorities.</p>' +
     '<h2>Recording</h2><p>Recording or screenshotting other users without consent is prohibited. Be aware others may still do it — share only what you are comfortable with.</p>' +
@@ -1331,7 +1422,7 @@ function viewSafety() {
 }
 function viewPrivacy() {
   return '<div class="prose"><h1>Privacy Policy</h1><p>Last updated: ' + fmtDate(Date.now()) + '</p>' +
-    '<h2>What we collect</h2><ul><li>Guest data: an anonymous guest code, country choice, and a random anime avatar we assign. No email or password for guests.</li>' +
+    '<h2>What we collect</h2><ul><li>Guest data: an anonymous guest code, country choice, and a random anime avatar we assign. Your country (detected from your IP address, country only — never your IP) is shown at the top of chat so strangers know where you are chatting from. No email or password for guests.</li>' +
     '<li>Usage data: daily connection/message counts for stats (chat is unlimited), last-seen time, Premium status.</li>' +
     '<li>Safety data: reports you send (including a short snapshot of that conversation), blocks, admin audit logs, your IP address and a hashed device fingerprint used only to enforce bans, and automated abuse-filter flags. New-guest, report and flagged-message alerts may be sent to the administrator\'s private Telegram bot.</li></ul>' +
     '<h2>Conversations</h2><p>Random stranger chats are <strong>not stored permanently</strong> — they exist in server memory during your session only, ' +
@@ -1356,8 +1447,8 @@ function viewTerms() {
     '<h2>Disclaimer</h2><p>The service is provided "as is". You chat with strangers at your own risk; follow the <a href="#/safety" style="color:var(--blue)">Safety Center</a> guidance.</p></div>' + footerHtml();
 }
 function viewContact() {
-  return '<div class="card form-card"><h1>📬 Contact</h1><p class="muted">Questions, Premium help, safety concerns — message the admin.</p>' +
-    (state.config.telegramUrl ? '<p class="mb"><a class="btn btn-ghost btn-block" target="_blank" rel="noopener" href="' + esc(state.config.telegramUrl) + '">✈️ Telegram (fastest for Premium)</a></p>' : '') +
+  return '<div class="card form-card"><h1>' + icon('mail') + ' Contact</h1><p class="muted">Questions, Premium help, safety concerns — message the admin.</p>' +
+    (state.config.telegramUrl ? '<p class="mb"><a class="btn btn-ghost btn-block" target="_blank" rel="noopener" href="' + esc(state.config.telegramUrl) + '">' + icon('send') + ' Telegram (fastest for Premium)</a></p>' : '') +
     '<div id="form-msg"></div><form id="contact-form">' +
     '<label class="field">Your name<input name="name"></label>' +
     '<label class="field">Your email or guest code (optional)<input name="email"></label>' +
@@ -1370,7 +1461,7 @@ function bindContact() {
     const f = new FormData(e.target);
     try {
       await post('/api/contact', { name: f.get('name'), email: f.get('email'), message: f.get('message') });
-      $('#form-msg').innerHTML = '<div class="success-box">✅ Message sent. We will get back to you.</div>';
+      $('#form-msg').innerHTML = '<div class="success-box">' + icon('check') + ' Message sent. We will get back to you.</div>';
       e.target.reset();
     } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
   });
@@ -1379,9 +1470,9 @@ function bindContact() {
 /* ---------------- admin ---------------- */
 let adminTab = 'stats';
 function viewAdmin() {
-  const tabs = [['stats', '📊 Dashboard'], ['codes', '🎟️ Premium Codes'], ['users', '👥 Users'], ['bans', '⛔ Bans'], ['reports', '🚩 Reports'],
-    ['settings', '⚙️ Settings'], ['contact', '📬 Contact'], ['audit', '📜 Audit log'], ['setup', '🚀 Setup guide']];
-  return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">🛡️ Admin Dashboard</h1>' +
+  const tabs = [['stats', '' + icon('chart') + ' Dashboard'], ['codes', '' + icon('ticket') + ' Premium Codes'], ['users', '' + icon('users') + ' Users'], ['bans', '' + icon('ban') + ' Bans'], ['reports', '' + icon('flag') + ' Reports'],
+    ['settings', '' + icon('sliders') + ' Settings'], ['contact', '' + icon('mail') + ' Contact'], ['audit', '' + icon('scroll') + ' Audit log'], ['setup', '' + icon('rocket') + ' Setup guide']];
+  return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">' + icon('shield') + ' Admin Dashboard</h1>' +
     '<p class="muted mb">Full control of AnonChatBD. Every action is written to the audit log.</p>' +
     '<div class="tabs">' + tabs.map(t =>
       '<button class="tab' + (adminTab === t[0] ? ' active' : '') + '" data-admintab="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>' +
@@ -1403,9 +1494,9 @@ async function bindAdmin() {
         card(s.flags24h || 0, 'Abuse flags (24h)') + card(s.telegramBot ? (s.telegramClaimed ? 'On' : 'Unclaimed') : 'Off', 'Telegram bot') +
         card((s.matchesToday ? s.matchesToday.total : 0), 'Matches today') + '</div>' +
         '<div class="card"><h3>Quick actions</h3><p class="mb">Generate Premium codes to sell via Telegram, set your Telegram link, and review reports.</p>' +
-        '<button class="btn btn-gold" data-goto="codes">🎟️ Generate Premium codes</button> ' +
-        '<button class="btn btn-ghost" data-goto="settings">⚙️ Set Telegram link</button> ' +
-        '<button class="btn btn-ghost" data-goto="reports">🚩 Review reports</button></div>';
+        '<button class="btn btn-gold" data-goto="codes">' + icon('ticket') + ' Generate Premium codes</button> ' +
+        '<button class="btn btn-ghost" data-goto="settings">' + icon('sliders') + ' Set Telegram link</button> ' +
+        '<button class="btn btn-ghost" data-goto="reports">' + icon('flag') + ' Review reports</button></div>';
     } else if (adminTab === 'codes') {
       const d = await api('/api/admin/codes');
       body.innerHTML = '<div class="card mb"><h3>Generate Premium codes</h3><div id="form-msg"></div>' +
@@ -1414,7 +1505,7 @@ async function bindAdmin() {
         '<label class="field">Premium duration (days)<input name="durationDays" type="number" value="30" min="1"></label></div>' +
         '<div class="row2"><label class="field">Uses per code<input name="maxUses" type="number" value="1" min="1"></label>' +
         '<label class="field">Code expiry date (optional)<input name="expiresAt" type="date"></label></div>' +
-        '<button class="btn btn-gold" type="submit">🎟️ Generate codes</button></form><div id="new-codes"></div></div>' +
+        '<button class="btn btn-gold" type="submit">' + icon('ticket') + ' Generate codes</button></form><div id="new-codes"></div></div>' +
         '<div class="card"><h3>All codes (' + d.codes.length + ')</h3><div class="table-wrap"><table><thead><tr>' +
         '<th>Code</th><th>Duration</th><th>Used</th><th>Expires</th><th>Status</th><th>Redeemed by</th><th></th></tr></thead><tbody>' +
         d.codes.map(c => '<tr><td><code class="code">' + esc(c.code) + '</code></td><td>' + c.durationDays + 'd</td>' +
@@ -1433,13 +1524,13 @@ async function bindAdmin() {
             count: f.get('count'), durationDays: f.get('durationDays'),
             maxUses: f.get('maxUses'), expiresAt: f.get('expiresAt') || null,
           });
-          $('#new-codes').innerHTML = '<div class="success-box mt">✅ Generated:<br>' +
+          $('#new-codes').innerHTML = '<div class="success-box mt">' + icon('check') + ' Generated:<br>' +
             made.codes.map(c => '<code class="code">' + esc(c.code) + '</code>').join(' ') + '</div>';
           setTimeout(render, 1600);
         } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
       });
       $$('[data-copy]').forEach(b => b.addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(b.dataset.copy); toast('📋 Code copied'); } catch (e) { toast(b.dataset.copy); }
+        try { await navigator.clipboard.writeText(b.dataset.copy); toast('Code copied'); } catch (e) { toast(b.dataset.copy); }
       }));
       $$('[data-toggle-code]').forEach(b => b.addEventListener('click', async () => {
         await api('/api/admin/codes/' + b.dataset.toggleCode, { method: 'PATCH', body: JSON.stringify({ active: b.dataset.active !== 'true' }) });
@@ -1469,22 +1560,22 @@ async function bindAdmin() {
     } else if (adminTab === 'bans') {
       const d = await api('/api/admin/bans');
       const active = d.bans.filter(b => b.active);
-      body.innerHTML = '<div class="card"><h3>⛔ Active bans (' + active.length + ')</h3>' +
+      body.innerHTML = '<div class="card"><h3>' + icon('ban') + ' Active bans (' + active.length + ')</h3>' +
         '<p class="muted mb">Banning a user blocks their account, known IPs and devices. Remove a single ban here, or unban the user from the Users tab to clear all of theirs.</p>' +
         (active.length ? '<div class="table-wrap"><table><thead><tr><th>Type</th><th>User</th><th>Value</th><th>Via</th><th>Reason</th><th>When</th><th></th></tr></thead><tbody>' +
           active.map(b => '<tr><td><span class="pill pill-red">' + esc(b.type) + '</span></td><td>' + esc(b.username || '—') + '</td>' +
             '<td><code class="code">' + esc(String(b.value).slice(0, 24)) + '</code></td><td>' + esc(b.source) + '</td>' +
             '<td>' + esc(b.reason || '—') + '</td><td>' + fmtDate(b.at) + '</td>' +
             '<td><button class="btn btn-ghost btn-sm" data-remove-ban="' + b._id + '">Remove</button></td></tr>').join('') +
-          '</tbody></table></div>' : '<p class="muted">No active bans. 🎉</p>') + '</div>';
+          '</tbody></table></div>' : '<p class="muted">No active bans. ' + icon('sparkles') + '</p>') + '</div>';
       $$('[data-remove-ban]').forEach(b => b.addEventListener('click', async () => {
         await api('/api/admin/bans/' + b.dataset.removeBan, { method: 'DELETE' });
-        toast('✅ Ban removed'); render();
+        toast('Ban removed'); render();
       }));
     } else if (adminTab === 'reports') {
       const d = await api('/api/admin/reports');
       body.innerHTML = d.reports.length ? d.reports.map(r =>
-        '<div class="card mb"><h3>🚩 ' + esc(r.reason) + ' <span class="pill ' + (r.status === 'open' ? 'pill-red' : 'pill-grey') + '">' + esc(r.status) + '</span></h3>' +
+        '<div class="card mb"><h3>' + icon('flag') + ' ' + esc(r.reason) + ' <span class="pill ' + (r.status === 'open' ? 'pill-red' : 'pill-grey') + '">' + esc(r.status) + '</span></h3>' +
         '<p class="muted"><b>' + esc(r.reporter) + '</b> reported <b>' + esc(r.reported) + '</b> · ' + esc(r.mode) + ' chat · ' + fmtDate(r.createdAt) + '</p>' +
         (r.details ? '<p class="mt">' + esc(r.details) + '</p>' : '') +
         (r.messages && r.messages.length ? '<details class="mt"><summary style="cursor:pointer;font-weight:800">Conversation snapshot (' + r.messages.length + ')</summary>' +
@@ -1492,7 +1583,7 @@ async function bindAdmin() {
         '<p class="mt"><button class="btn btn-ghost btn-sm" data-report-status="reviewed" data-id="' + r._id + '">Reviewed</button> ' +
         '<button class="btn btn-ghost btn-sm" data-report-status="actioned" data-id="' + r._id + '">Actioned</button> ' +
         '<button class="btn btn-ghost btn-sm" data-report-status="dismissed" data-id="' + r._id + '">Dismiss</button></p></div>').join('')
-        : '<div class="card center"><div style="font-size:48px">🎉</div><h3>No reports</h3><p>Your community is behaving.</p></div>';
+        : '<div class="card center"><div style="font-size:48px">' + icon('sparkles') + '</div><h3>No reports</h3><p>Your community is behaving.</p></div>';
       $$('[data-report-status]').forEach(b => b.addEventListener('click', async () => {
         await api('/api/admin/reports/' + b.dataset.id, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.reportStatus }) });
         render();
@@ -1509,8 +1600,8 @@ async function bindAdmin() {
         '<div class="row2"><label class="field">Free messages/day (0 = unlimited)<input name="freeDailyMessages" type="number" value="' + s.freeDailyMessages + '"></label>' +
         '<label class="field">Premium messages/day (0 = unlimited)<input name="vipDailyMessages" type="number" value="' + s.vipDailyMessages + '"></label></div>' +
         '<label class="field">Auto-suspend after abuse flags (per 24h)<input name="abuseFlagThreshold" type="number" min="1" value="' + (s.abuseFlagThreshold || 3) + '"></label>' +
-        '<p class="muted mb">⚡ Matchmaking is instant and first-available (Bangladesh-only preference respected, Premium priority, blocks/bans respected). No fake profiles.</p>' +
-        '<p class="muted mb">✈️ Telegram admin bot: ' + (d.telegramBot ? (d.telegramClaimed ? 'connected ✅ — new-guest/report/abuse alerts go to your Telegram.' : 'token set but unclaimed — message your bot /start, then set TELEGRAM_ADMIN_CHAT_ID in Render.') : 'off — set TELEGRAM_BOT_TOKEN in Render env to enable alerts + #ban commands (see README).') + '</p>' +
+        '<p class="muted mb">' + icon('zap') + ' Matchmaking is instant and first-available (Bangladesh-only preference respected, Premium priority, blocks/bans respected). No fake profiles.</p>' +
+        '<p class="muted mb">' + icon('send') + ' Telegram admin bot: ' + (d.telegramBot ? (d.telegramClaimed ? 'connected ' + icon('check') + ' — new-guest/report/abuse alerts go to your Telegram.' : 'token set but unclaimed — message your bot /start, then set TELEGRAM_ADMIN_CHAT_ID in Render.') : 'off — set TELEGRAM_BOT_TOKEN in Render env to enable alerts + #ban commands (see README).') + '</p>' +
         '<label class="check"><input type="checkbox" name="maintenance"' + (s.maintenance ? ' checked' : '') + '><span>Maintenance mode (guests cannot chat)</span></label>' +
         '<button class="btn btn-primary" type="submit">Save settings</button></form></div>';
       $('#settings-form').addEventListener('submit', async e => {
@@ -1527,7 +1618,7 @@ async function bindAdmin() {
             }),
           });
           state.config = Object.assign({}, state.config, r.settings);
-          $('#form-msg').innerHTML = '<div class="success-box">✅ Settings saved.</div>';
+          $('#form-msg').innerHTML = '<div class="success-box">' + icon('check') + ' Settings saved.</div>';
           renderChrome(route());
         } catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
       });
@@ -1543,14 +1634,14 @@ async function bindAdmin() {
         d.logs.map(l => '<tr><td>' + new Date(l.at).toLocaleString() + '</td><td>' + esc(l.actor) + '</td><td>' + esc(l.action) + '</td><td>' + esc(l.details) + '</td></tr>').join('') +
         '</tbody></table></div></div>';
     } else if (adminTab === 'setup') {
-      body.innerHTML = '<div class="card prose" style="max-width:none"><h2 style="margin-top:0">🚀 Go-live checklist</h2>' +
-        '<ul><li>✅ You claimed admin with the setup code — visitors chat as guests, no signup.</li>' +
-        '<li>✈️ Settings tab: add your Telegram link so users can buy Premium codes.</li>' +
-        '<li>🎟️ Premium Codes tab: generate codes (e.g. 30 days) and sell them via Telegram.</li>' +
-        '<li>🗄️ Hosting: set DATABASE_URL (free Neon Postgres) so guests/Premium survive restarts. See README.md.</li>' +
-        '<li>🎞️ GIFs: add a free TENOR_API_KEY env var.</li>' +
-        '<li>👑 Premium by guest code: buyers send their SX-XXXXXX code on Telegram; grant with SX-XXXXXX #VIP in your bot.</li>' +
-        '<li>⚖️ Before public launch: check your country\'s age-assurance and privacy laws for 18+ chat platforms.</li></ul></div>';
+      body.innerHTML = '<div class="card prose" style="max-width:none"><h2 style="margin-top:0">' + icon('rocket') + ' Go-live checklist</h2>' +
+        '<ul><li>' + icon('check') + ' You claimed admin with the setup code — visitors chat as guests, no signup.</li>' +
+        '<li>' + icon('send') + ' Settings tab: add your Telegram link so users can buy Premium codes.</li>' +
+        '<li>' + icon('ticket') + ' Premium Codes tab: generate codes (e.g. 30 days) and sell them via Telegram.</li>' +
+        '<li>' + icon('database') + ' Hosting: set DATABASE_URL (free Neon Postgres) so guests/Premium survive restarts. See README.md.</li>' +
+        '<li>' + icon('film') + ' GIFs: add a free TENOR_API_KEY env var.</li>' +
+        '<li>' + icon('crown') + ' Premium by guest code: buyers send their SX-XXXXXX code on Telegram; grant with SX-XXXXXX #VIP in your bot.</li>' +
+        '<li>' + icon('scale') + ' Before public launch: check your country\'s age-assurance and privacy laws for 18+ chat platforms.</li></ul></div>';
     }
     $$('[data-goto]', body).forEach(b => b.addEventListener('click', () => { adminTab = b.dataset.goto; render(); }));
   } catch (err) {
@@ -1578,7 +1669,7 @@ async function bindAdmin() {
     }));
     $$('[data-user-premium]').forEach(b => b.addEventListener('click', async () => {
       await api('/api/admin/users/' + b.dataset.userPremium, { method: 'PATCH', body: JSON.stringify({ grantPremiumDays: 30 }) });
-      toast('👑 Premium granted for 30 days'); render();
+      toast('Premium granted for 30 days'); render();
     }));
     $$('[data-user-admin]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm('Make this user an admin? They get full control.')) return;
@@ -1606,7 +1697,7 @@ function render() {
   const guestRoutes = ['chat', 'profile'];
   if ((guestRoutes.includes(r) || r.indexOf('inbox') === 0) && !state.user) {
     app.innerHTML = viewHome(); bindHome();
-    toast('💬 No signup — pick who you are and tap Start chatting.');
+    toast('No signup — pick who you are and tap Start chatting.');
     return;
   }
   if (r === 'admin' && (!state.user || state.user.role !== 'admin')) {
