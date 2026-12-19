@@ -99,25 +99,112 @@ function snippetOf(msg) {
   if (msg.type === 'sticker') return 'Sticker';
   return String(msg.body || '').slice(0, 140);
 }
-function reactSheet(msg, onReact) {
+/* Messenger-style gestures: swipe right to reply, long-press for reactions. */
+const SWIPE_THRESHOLD = 60, LONG_PRESS_MS = 450;
+function buzz() { try { if (navigator.vibrate) navigator.vibrate(10); } catch (e) { /* no haptics */ } }
+function closeReactPop() { const p = document.getElementById('react-pop'); if (p) p.remove(); }
+function reactPop(msg, onReact, anchorEl, ctx) {
+  closeReactPop();
   const mine = msg.reactions && msg.reactions.mine;
-  showModal('<h2 style="margin-top:0">React</h2><div class="react-row">' +
-    REACTION_EMOJIS.map(e => '<button data-react="' + e + '" class="' + (mine === e ? 'mine' : '') + '">' + e + '</button>').join('') +
-    '</div><p class="muted">Tap again to remove your reaction.</p>' +
-    '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Close</button></p>');
-  $$('[data-react]').forEach(b => b.addEventListener('click', () => {
+  const pop = document.createElement('div');
+  pop.id = 'react-pop';
+  pop.innerHTML = '<div class="react-pop-back"></div><div class="react-pop-bar">' +
+    '<div class="react-pop-emojis">' + REACTION_EMOJIS.map(e =>
+      '<button data-react="' + e + '" class="' + (mine === e ? 'mine' : '') + '" title="React ' + e + '">' + e + '</button>').join('') + '</div>' +
+    '<div class="react-pop-actions"><button data-pop-act="reply">' + icon('reply') + ' Reply</button>' +
+    (ctx && ctx.onReport ? '<button data-pop-act="report" class="danger">' + icon('flag') + ' Report</button>' : '') +
+    '</div></div>';
+  document.body.appendChild(pop);
+  const bar = pop.querySelector('.react-pop-bar');
+  const r = anchorEl ? anchorEl.getBoundingClientRect() : { left: innerWidth / 2 - 150, top: innerHeight / 2, bottom: innerHeight / 2, width: 300 };
+  const bw = Math.min(320, innerWidth - 24);
+  bar.style.width = bw + 'px';
+  bar.style.left = Math.max(12, Math.min(r.left + r.width / 2 - bw / 2, innerWidth - bw - 12)) + 'px';
+  const bh = bar.offsetHeight || 118;
+  bar.style.top = (r.top - bh - 12 >= 10 ? r.top - bh - 12 : Math.min(r.bottom + 12, innerHeight - bh - 12)) + 'px';
+  pop.querySelector('.react-pop-back').addEventListener('pointerdown', closeReactPop);
+  $$('[data-react]', pop).forEach(b => b.addEventListener('click', () => {
     onReact(b.dataset.react === mine ? '' : b.dataset.react);
-    closeModal();
+    closeReactPop();
+  }));
+  $$('[data-pop-act]', pop).forEach(b => b.addEventListener('click', () => {
+    closeReactPop();
+    if (b.dataset.popAct === 'reply' && ctx) ctx.onReply();
+    if (b.dataset.popAct === 'report' && ctx && ctx.onReport) ctx.onReport();
   }));
 }
+function reactSheet(msg, onReact) { reactPop(msg, onReact, null, null); }
 function bindMsgActions(el, msg, ctx) {
   if (!el || el.dataset.actionsBound) return;
   el.dataset.actionsBound = '1';
+  const slide = el.querySelector('.channel-msg-main') || el;
   $$('[data-act]', el).forEach(b => b.addEventListener('click', e => {
     e.stopPropagation();
     if (b.dataset.act === 'reply') ctx.onReply();
-    else reactSheet(msg, ctx.onReact);
+    else reactPop(msg, ctx.onReact, slide, ctx);
   }));
+  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('dragstart', e => e.preventDefault());
+  let startX = 0, startY = 0, dx = 0, mode = '', pressTimer = null, suppressClick = false, fired = false;
+  const iconEl = document.createElement('span');
+  iconEl.className = 'swipe-reply-icon';
+  iconEl.innerHTML = icon('reply');
+  slide.appendChild(iconEl);
+  function reset(animate) {
+    clearTimeout(pressTimer); pressTimer = null;
+    slide.style.transition = animate ? 'transform .22s cubic-bezier(.2,.9,.3,1.2)' : '';
+    slide.style.transform = '';
+    iconEl.style.opacity = '0'; iconEl.style.transform = 'translateY(-50%) scale(.5)';
+    mode = ''; dx = 0; fired = false;
+  }
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (e.target.closest('button, a, input, textarea, select')) return;
+    startX = e.clientX; startY = e.clientY; dx = 0; mode = 'pending'; fired = false;
+    slide.style.transition = 'none';
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      if (mode !== 'pending') return;
+      mode = 'longpress'; suppressClick = true; buzz();
+      slide.classList.add('msg-pressed');
+      setTimeout(() => slide.classList.remove('msg-pressed'), 180);
+      reactPop(msg, ctx.onReact, slide, ctx);
+    }, LONG_PRESS_MS);
+  });
+  el.addEventListener('pointermove', e => {
+    if (!mode || mode === 'longpress' || mode === 'scroll') return;
+    const mx = e.clientX - startX, my = e.clientY - startY;
+    if (mode === 'pending') {
+      if (Math.abs(my) > 12 && Math.abs(my) >= Math.abs(mx)) { mode = 'scroll'; clearTimeout(pressTimer); return; }
+      if (mx > 12 && mx > Math.abs(my) * 1.4) { mode = 'swipe'; clearTimeout(pressTimer); }
+      else { if (Math.hypot(mx, my) > 12) clearTimeout(pressTimer); return; }
+    }
+    if (mode === 'swipe') {
+      dx = Math.max(0, mx);
+      const shift = dx <= SWIPE_THRESHOLD ? dx : SWIPE_THRESHOLD + (dx - SWIPE_THRESHOLD) * 0.3;
+      slide.style.transform = 'translateX(' + Math.min(shift, 88) + 'px)';
+      const p = Math.min(dx / SWIPE_THRESHOLD, 1);
+      iconEl.style.opacity = String(p);
+      iconEl.style.transform = 'translateY(-50%) scale(' + (0.5 + p * 0.6) + ')';
+      iconEl.classList.toggle('ready', dx >= SWIPE_THRESHOLD);
+      if (dx >= SWIPE_THRESHOLD && !fired) { fired = true; buzz(); }
+      if (dx < SWIPE_THRESHOLD) fired = false;
+      e.preventDefault();
+    }
+  });
+  function endGesture() {
+    if (mode === 'swipe') {
+      suppressClick = true;
+      const go = dx >= SWIPE_THRESHOLD;
+      reset(true);
+      if (go) ctx.onReply();
+    } else reset(false);
+  }
+  el.addEventListener('pointerup', endGesture);
+  el.addEventListener('pointercancel', () => reset(true));
+  el.addEventListener('click', e => {
+    if (suppressClick) { suppressClick = false; e.stopPropagation(); e.preventDefault(); }
+  }, true);
 }
 function renderReplyBar(slotId, reply, onCancel) {
   const slot = document.getElementById(slotId);
@@ -277,7 +364,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219l" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219m" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -525,7 +612,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219l" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219m" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -702,12 +789,6 @@ function bindMessageEl(el, msg, mine) {
     },
     onReact: emoji => state.socket.emit('reaction', { id: msg.id, emoji }),
   });
-  let pressTimer = null;
-  el.addEventListener('pointerdown', () => {
-    pressTimer = setTimeout(() => reactSheet(msg, emoji => state.socket.emit('reaction', { id: msg.id, emoji })), 550);
-  });
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
-    el.addEventListener(ev, () => clearTimeout(pressTimer)));
 }
 function renderChatReplyBar() {
   renderReplyBar('chat-reply-slot', state.chat.reply, () => { state.chat.reply = null; renderChatReplyBar(); });
@@ -1290,6 +1371,7 @@ function bindChannelMsgEl(el, m) {
     },
     onReact: emoji => state.socket.emit('channelReaction', { messageId: m.id, emoji },
       res => { if (res && !res.ok) toast('' + res.error); }),
+    onReport: m.mine ? null : () => { const b = el.querySelector('[data-report-msg]'); if (b) b.click(); },
   });
 }
 function renderChannelReplyBar() {
