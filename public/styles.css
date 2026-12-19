@@ -410,7 +410,7 @@ h1 .ic,h2 .ic,h3 .ic{width:.95em;height:.95em;vertical-align:-.12em}
 .overflow-menu button.danger .ic{color:#f87171}
 .chat-head .who b .ic{width:19px;height:19px}
 
-/* Messenger gestures: swipe-to-reply + long-press reaction bar */
+/* Messenger gestures: swipe-to-reply + long-press/double-tap reaction bar */
 .messages{overflow-x:hidden}
 .msg,.channel-msg-main{touch-action:pan-y;-webkit-touch-callout:none;will-change:transform}
 @media(hover:none){
@@ -420,6 +420,7 @@ h1 .ic,h2 .ic,h3 .ic{width:.95em;height:.95em;vertical-align:-.12em}
 .swipe-reply-icon{position:absolute;left:-42px;top:50%;width:32px;height:32px;border-radius:50%;
   display:grid;place-items:center;background:var(--card2);border:1px solid var(--border);
   color:var(--muted);opacity:0;pointer-events:none;transform:translateY(-50%) scale(.5);z-index:1}
+.swipe-reply-icon.swipe-left{left:auto;right:-42px}
 .swipe-reply-icon .ic{width:16px;height:16px}
 .swipe-reply-icon.ready{background:var(--grad);color:#fff;border-color:transparent;
   box-shadow:0 6px 18px rgba(168,85,247,.45)}
