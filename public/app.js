@@ -137,7 +137,6 @@ function renderChrome(route) {
   if (state.config.announcement) { ann.textContent = '📣 ' + state.config.announcement; ann.classList.remove('hidden'); }
   else ann.classList.add('hidden');
   $('#bottomnav').innerHTML =
-      '<a href="#/" class="' + (route === 'home' ? 'active' : '') + '"><span>🏠</span>Home</a>' +
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>💬</span>Chat</a>' +
       '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '"><span>📢</span>Channels</a>' +
       '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>🤝</span>Friends' +
@@ -263,7 +262,7 @@ function connectSocket() {
 function isChatRoute() { return route() === 'chat'; }
 function route() {
   const h = location.hash.replace(/^#\/?/, '').split('?')[0];
-  return h || 'home';
+  return h || 'chat'; /* chat setup is the first screen on open */
 }
 function findStranger(prefs) {
   connectSocket();
@@ -310,8 +309,7 @@ function guestFormHtml() {
     '<label class="check"><input type="checkbox" id="guest-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="hero-cta" style="margin-top:8px">' +
-    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button>' +
-    '<a class="btn btn-ghost" href="#/channels" style="font-size:17px;padding:17px 30px">📢 Join channels</a></div>' +
+    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button></div>' +
     '<p class="center mt muted">⚡ Instant matching with a real stranger — no fake profiles, ever. ' +
     'In chat you appear under a hidden codename that changes every match.</p></div>';
 }
@@ -1496,7 +1494,7 @@ async function bindAdmin() {
 function render() {
   let r = route();
   if (['login', 'register', 'forgot', 'complete-profile', 'dashboard'].includes(r)) {
-    location.hash = '#/'; r = 'home';
+    location.hash = '#/chat'; r = 'chat';
   }
   if (r === 'video') { location.hash = '#/chat'; r = 'chat'; }
   /* Full-screen chatbox: conversation screens (matched stranger chat and
