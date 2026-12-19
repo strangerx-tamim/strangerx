@@ -192,9 +192,15 @@ Admin, and redeem it as a guest.
   server-side atomic redemption, auto-expiry,
   sending friend requests, messaging specific users first (friends always message free), priority matching, badge, exclusive stickers, ad-free. The **Buy Now Premium** button forwards buyers to your Telegram link (default @demosbro; Admin → Settings → "Your Telegram link"), where they send their guest code.
 - **Unlimited chat:** free and Premium users both chat without daily connection/message caps (admin limit fields treat 0 as unlimited; defaults are 0).
-- **Text-only:** there is no video/voice chat and no camera/microphone access.
-  Old video clients are rejected cleanly (`#/video` redirects to text chat,
-  `/api/ice` returns 410, WebRTC `signal` events are refused, never relayed).
+- **Voice messages (Messenger-style):** hold the mic button in the composer to
+  record (release to send, slide left to cancel, slide up to lock), max 60s /
+  ~1.5MB, in random chat, channels and Friends DM. Playback bubble has
+  play/pause, waveform, progress and 1x/1.5x/2x speed; reply/reaction/report
+  work on voice bubbles. Server validates audio mime + duration + size.
+  Microphone is used only while recording (`microphone=(self)`). There is
+  still no video/voice *call*: old video clients are rejected cleanly
+  (`#/video` redirects to text chat, `/api/ice` returns 410, WebRTC `signal`
+  events are refused, never relayed).
 - **Random anime avatars:** every guest is assigned one of 4 anime avatars;
   there is no photo upload and no profile viewing for anyone.
 - **Hidden codenames:** in random text chat your real name/username is
