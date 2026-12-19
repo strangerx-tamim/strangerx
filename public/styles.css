@@ -141,7 +141,6 @@ select option{background:#14142e;color:#fff}
   font-weight:800;font-size:21px;background:var(--grad);color:#fff;flex:none}
 .avatar.lg,.avatar-fallback.lg{width:92px;height:92px;font-size:36px}
 .avatar.sm,.avatar-fallback.sm{width:40px;height:40px;font-size:16px}
-.locked-avatar{filter:blur(7px) saturate(.6)}
 .dash-head{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-bottom:22px}
 .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:22px}
 .stat{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:18px}
