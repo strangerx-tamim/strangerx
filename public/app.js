@@ -140,7 +140,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">🛡️ Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '⚙️ Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219h" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219i" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -380,7 +380,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219h" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219i" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -487,7 +487,7 @@ function searchingHtml() {
   return '<div class="card searching" style="max-width:620px;margin:auto"><div class="radar"><div class="core">' +
     '💬</div></div><h2 style="font-size:26px;font-weight:900">Searching for a stranger…</h2>' +
     '<p class="muted mt">Finding someone for you…</p>' + onlinePillHtml() +
-    '<p class="mt"><button class="btn btn-ghost" id="cancel-search">Cancel</button></p></div>';
+    '<p class="mt"><button class="next-end-btn" id="cancel-search" title="End searching">✕ End</button></p></div>';
 }
 function leftHtml() {
   const p = state.chat.partner || {};
@@ -506,9 +506,7 @@ function chatHeadHtml() {
     '<button class="icon-btn" id="friend-btn" title="Add as friend (both must agree)">🤝</button>' +
     '<button class="icon-btn" id="chat-settings-btn" title="Chat settings">⚙️</button>' +
     '<button class="icon-btn" id="report-btn" title="Report">🚩</button>' +
-    '<button class="icon-btn" id="block-btn" title="Block">🚫</button>' +
-    '<button class="btn btn-ghost btn-sm" id="next-btn">Next ⏭️</button>' +
-    '<button class="btn btn-danger btn-sm" id="disconnect-btn">End</button></div>';
+    '<button class="icon-btn" id="block-btn" title="Block">🚫</button></div>';
 }
 function viewChat() {
   const c = state.chat;
@@ -516,9 +514,9 @@ function viewChat() {
   if (c.status === 'left') return leftHtml();
   if (c.status !== 'matched') return prefsFormHtml();
   return '<div class="chat-shell">' + chatHeadHtml() +
-    '<div class="messages" id="messages"><div class="sys-msg">🎉 You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.</div></div>' +
+    '<div class="messages" id="messages"><div class="sys-msg">🎉 You are connected with ' + esc(c.partner.displayName) + '. Say hi! Be kind — 18+ only.<br><span class="muted">Tap ⏭ Next for a new stranger · hold it to end chat</span></div></div>' +
     '<div id="picker-slot"></div>' +
-    '<div class="composer"><button class="icon-btn" id="emoji-btn" title="Emoji">😀</button>' +
+    '<div class="composer"><button class="next-end-btn" id="next-end-btn" title="Next stranger — hold to end chat">⏭ Next</button>' +
     '<button class="icon-btn" id="sticker-btn" title="Stickers">🎨</button>' +
     '<button class="icon-btn" id="image-btn" title="Send image">🖼️</button>' +
     '<input type="file" id="image-input" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">' +
@@ -613,14 +611,28 @@ function bindChatCommon() {
   if (again) again.addEventListener('click', () => {
     findStranger(state.chat.prefs || {});
   });
-  const next = $('#next-btn');
-  if (next) next.addEventListener('click', () => { state.socket.emit('nextStranger'); state.chat.status = 'searching'; render(); });
-  const disc = $('#disconnect-btn');
-  if (disc) disc.addEventListener('click', () => {
-    state.socket.emit('disconnectChat');
-    state.chat.status = 'idle'; state.chat.partner = null; state.chat.partnerOnline = false;
-    render();
-  });
+  /* One bottom button for Next + End: tap = next stranger, hold = end chat.
+     On the searching screen the same button reads "✕ End" (cancel-search). */
+  const nextEnd = $('#next-end-btn');
+  if (nextEnd) {
+    let holdTimer = null, held = false;
+    const endChat = () => {
+      state.socket.emit('disconnectChat');
+      state.chat.status = 'idle'; state.chat.partner = null; state.chat.partnerOnline = false;
+      render();
+    };
+    nextEnd.addEventListener('pointerdown', () => {
+      held = false;
+      holdTimer = setTimeout(() => { held = true; nextEnd.textContent = '✕ End'; endChat(); }, 600);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev =>
+      nextEnd.addEventListener(ev, () => clearTimeout(holdTimer)));
+    nextEnd.addEventListener('contextmenu', e => e.preventDefault());
+    nextEnd.addEventListener('click', () => {
+      if (held) { held = false; return; }
+      state.socket.emit('nextStranger'); state.chat.status = 'searching'; render();
+    });
+  }
   const report = $('#report-btn');
   if (report) report.addEventListener('click', reportModal);
   const block = $('#block-btn');
@@ -714,7 +726,6 @@ function bindChat() {
   };
   $('#send-btn').addEventListener('click', doSend);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
-  $('#emoji-btn').addEventListener('click', () => togglePicker('emoji'));
   $('#sticker-btn').addEventListener('click', () => togglePicker('stickers'));
   $('#image-btn').addEventListener('click', () => $('#image-input').click());
   $('#image-input').addEventListener('change', e => {
