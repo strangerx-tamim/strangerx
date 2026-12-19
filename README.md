@@ -51,6 +51,29 @@ report/block moderation, and a full **admin dashboard**.
   assigned once, stable per guest) shown in chat/friends/channels/settings.
 
 
+
+## 🤖 AI Bot chat (codename_bot)
+
+- **Clearly labelled AI, never a fake human:** entry buttons say "Chat with
+  AI Bot", the header shows a random codename with `_bot` suffix (e.g.
+  `SilentFox_bot`) plus a **🤖 AI Bot** badge, and the system line states it
+  is an AI program. No gendered persona.
+- **Auto-join while waiting:** if no stranger is found within ~4 seconds of
+  searching, the bot chat opens automatically ("🤖 AI Bot joined while you
+  wait — real stranger pelei switch korte parba"). The matchmaking queue
+  stays live; when a real stranger matches, a "Real stranger found! Switch
+  to stranger" banner appears. End returns to waiting (bot won't auto-rejoin
+  that search) or to chat setup for manual bot chat.
+- **Brain:** local rule-based engine in `server.js` (`botReply`) — no
+  external API key. Easy Banglish (Romanized Bangla) primarily, matching the
+  user's language (Bangla script / English too): greetings, name memory,
+  jokes, anime/gaming/movies/sports/music/food/study/tech topics with
+  follow-ups, feelings, site/Premium/channel help, typing delay 0.8–2s.
+  Abuse/sexual/romantic roleplay gets a polite deflection. Voice messages
+  get a text reply (bot can't listen yet). Reply/react gestures work.
+- **Honest limit:** rule-based, not ChatGPT-level. Upgrade path: swap
+  `botReply()` for an LLM API call if an API key is added later.
+
 ## 📢 Public channels (Discord-style group chat)
 
 - **14 broad-sector channels** (seeded in `server.js`): **💬 #general, 🎮 #gaming,
