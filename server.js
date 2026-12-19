@@ -189,6 +189,58 @@ function socketIp(socket) {
   const h = socket.handshake || {};
   return normalizeIp((h.headers && h.headers['x-forwarded-for']) || h.address || '');
 }
+
+/* Country from IP (country only — the IP itself is never sent to other
+   users). Free ip-api lookup, cached per IP, short timeout; private /
+   localhost IPs and lookup failures fall back to the guest's selected
+   "My country". */
+const COUNTRY_CODES = { Bangladesh:'BD', India:'IN', Pakistan:'PK', 'United States':'US',
+  'United Kingdom':'GB', Canada:'CA', Australia:'AU', Germany:'DE', France:'FR', Brazil:'BR',
+  Indonesia:'ID', Philippines:'PH', Nepal:'NP', 'Sri Lanka':'LK', 'United Arab Emirates':'AE',
+  'Saudi Arabia':'SA', Malaysia:'MY', Singapore:'SG', Japan:'JP', 'South Korea':'KR' };
+const flagEmoji = code => /^[A-Za-z]{2}$/.test(code || '')
+  ? String.fromCodePoint(...[...code.toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : '🌐';
+function isPrivateIp(ip) {
+  if (!ip) return true;
+  const v = ip.toLowerCase();
+  return v === '::1' || v.startsWith('127.') || v.startsWith('10.') || v.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(v) || v.startsWith('169.254.') || v.startsWith('fe80:') || v.startsWith('fc') || v.startsWith('fd');
+}
+const geoCache = new Map();
+async function detectIpCountry(ip) {
+  if (isPrivateIp(ip) || typeof fetch !== 'function') return null;
+  if (geoCache.has(ip)) return geoCache.get(ip);
+  let result = null;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    const r = await fetch('http://ip-api.com/json/' + encodeURIComponent(ip) + '?fields=status,country,countryCode',
+      { signal: ctrl.signal });
+    clearTimeout(timer);
+    const d = await r.json();
+    if (d && d.status === 'success' && d.country)
+      result = { country: clean(d.country, 60), countryCode: clean(d.countryCode, 2).toUpperCase() };
+  } catch (e) { result = null; }
+  if (geoCache.size > 5000) geoCache.clear();
+  geoCache.set(ip, result);
+  return result;
+}
+async function refreshUserCountry(user, ip) {
+  try {
+    const geo = await detectIpCountry(ip);
+    if (geo && user && (user.ipCountry !== geo.country || user.ipCountryCode !== geo.countryCode)) {
+      user.ipCountry = geo.country; user.ipCountryCode = geo.countryCode;
+      await put('users', user);
+    }
+  } catch (e) {}
+  return user;
+}
+function countryInfo(user) {
+  const country = (user && (user.ipCountry || user.country)) || 'Bangladesh';
+  const countryCode = (user && user.ipCountryCode) || COUNTRY_CODES[country] || '';
+  return { country, countryCode, flag: flagEmoji(countryCode) };
+}
+
 function cleanDeviceId(v) {
   const d = clean(v, 64).toLowerCase();
   return /^[a-f0-9]{16,64}$/.test(d) ? d : '';
@@ -558,7 +610,7 @@ function publicProfile(user, viewer) {
   if (!user) return null;
   return {
     id: user._id, username: user.username, displayName: user.displayName || user.username,
-    vip: isVip(user), role: user.role, avatar: animeAvatar(user),
+    vip: isVip(user), role: user.role, avatar: animeAvatar(user), ...countryInfo(user),
   };
 }
 function selfProfile(user) {
@@ -704,6 +756,7 @@ app.post('/api/guest/start', async (req, res) => {
         return res.status(403).json({ error: 'You are suspended. Contact the administrator.' });
       user.gender = gender; user.lookingFor = lookingFor; user.country = country;
       await recordAccess(user, ip, device);
+      refreshUserCountry(user, ip).catch(() => {});
       await put('users', user);
       await createSession(res, user);
       return res.json({ user: selfProfile(user), guestToken: token, guestCode: user.guestCode, resumed: true });
@@ -720,6 +773,7 @@ app.post('/api/guest/start', async (req, res) => {
       knownIps: ip ? [ip] : [], devices: device ? [device] : [], lastIp: ip, lastDevice: device,
     };
     await put('users', user);
+    refreshUserCountry(user, ip).catch(() => {});
     await createSession(res, user);
     audit(user, 'guest-start', code);
     tgAlert('👋 NEW GUEST ' + code +
@@ -1413,7 +1467,7 @@ function channelPublicMessage(m, viewerId) {
   return { id: m._id, channel: m.channel, alias: m.alias, body: m.body,
     at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId,
     avatar: m.avatar || (author ? animeAvatar(author) : ANIME_AVATARS[0]),
-    online: isUserOnline(m.userId),
+    online: isUserOnline(m.userId), ...(author ? countryInfo(author) : { country: '', countryCode: '', flag: '' }),
     quote: m.quote ? { id: m.quote.id, alias: m.quote.alias, text: m.quote.text } : null,
     reactions: reactionsSummary(m.reactions, viewerId) };
 }
@@ -1430,7 +1484,7 @@ function partnerPayload(partnerUser, viewerUser, alias) {
      username/displayName/email/id — for free AND Premium viewers alike. */
   return {
     alias, displayName: alias, vip: isVip(partnerUser), online: true,
-    avatar: animeAvatar(partnerUser),
+    avatar: animeAvatar(partnerUser), ...countryInfo(partnerUser),
   };
 }
 async function startRoom(a, b) {
@@ -1478,6 +1532,7 @@ io.use((socket, next) => {
 io.on('connection', socket => {
   const user = socket.data.user;
   recordAccess(user, socket.data.ip, socket.data.deviceId).catch(() => {});
+  refreshUserCountry(user, socket.data.ip).catch(() => {});
   socket.emit('presence', { online: onlineCount() });
   broadcastPresence();
   if (!isUserOnline(user._id, socket.id)) notifyFriendPresence(user, true);
@@ -1497,6 +1552,7 @@ io.on('connection', socket => {
           ? payload.interests.map(i => clean(i, 30)).filter(Boolean).slice(0, 10) : [],
       };
       const fresh = get('users', user._id) || user;
+      await refreshUserCountry(fresh, socket.data.ip);
       socket.data.user = fresh;
       const usage = usageFor(fresh._id);
       if (overLimit(usage.connections, limitsFor(fresh).connections)) {
@@ -1860,4 +1916,4 @@ if (require.main === module) {
     });
   }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
 }
-module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, animeAvatar, ANIME_AVATARS, CHANNELS, channelBySlug, channelAlias };
+module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, countryInfo, flagEmoji, isPrivateIp, detectIpCountry, genderPairKey, profileComplete, missingProfileFields, animeAvatar, ANIME_AVATARS, CHANNELS, channelBySlug, channelAlias };
