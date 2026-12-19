@@ -53,6 +53,10 @@ const ICON_PATHS = {
   database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
   scale: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+  mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="5" y="4" width="4.5" height="16" rx="1.2" fill="currentColor" stroke="none"/><rect x="14.5" y="4" width="4.5" height="16" rx="1.2" fill="currentColor" stroke="none"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
 };
 const icon = (name, cls) => '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || ICON_PATHS.chat) + '</svg>';
@@ -97,6 +101,7 @@ function msgActionsHtml() {
     '<button data-act="react" title="React">' + icon('smile') + '</button></span>';
 }
 function snippetOf(msg) {
+  if (msg.type === 'voice') return '🎤 Voice message';
   if (msg.type === 'image') return 'Photo';
   if (msg.type === 'gif') return 'GIF';
   if (msg.type === 'sticker') return 'Sticker';
@@ -244,6 +249,209 @@ function updateReactionsEl(el, msg) {
   const host = el.querySelector('.channel-msg-main') || el;
   host.insertAdjacentHTML('beforeend', html);
 }
+
+/* ---------------- voice messages (Messenger-style) ----------------
+   Hold mic to record, release to send, slide left to cancel, slide up to
+   lock (then tap send). Playback bubble: gradient play button, waveform,
+   progress fill, 1x/1.5x/2x speed. One voice plays at a time. */
+const VOICE_MAX_SEC = 60;
+const fmtDur = sec => { sec = Math.max(0, Math.round(sec || 0)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); };
+function voiceBars(seed) {
+  let h = 2166136261;
+  const str = String(seed || 'voice');
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let out = '';
+  for (let i = 0; i < 26; i++) {
+    h = Math.imul(h ^ (h >>> 13), 16777619);
+    const v = 18 + (Math.abs(h) % 78);
+    out += '<span style="height:' + v + '%"></span>';
+  }
+  return out;
+}
+function voiceHtml(msg) {
+  return '<span class="voice-msg"><button class="voice-play" data-voice-play title="Play voice message" aria-label="Play voice message">' + icon('play') + '</button>' +
+    '<span class="voice-wave">' + voiceBars(msg.id) + '</span>' +
+    '<span class="voice-dur">' + fmtDur(msg.duration) + '</span>' +
+    '<button class="voice-speed" data-voice-speed title="Playback speed">1x</button></span>';
+}
+let currentVoice = null;
+function stopCurrentVoice() {
+  if (!currentVoice) return;
+  const c = currentVoice; currentVoice = null;
+  try { c.audio.pause(); } catch (e) { /* already stopped */ }
+  if (c.btn && c.btn.isConnected) c.btn.innerHTML = icon('play');
+  if (c.wave) $$('span', c.wave).forEach(b => b.classList.remove('played'));
+  if (c.durEl) c.durEl.textContent = fmtDur(c.duration);
+}
+function bindVoice(el, msg) {
+  if (!el || msg.type !== 'voice' || el.dataset.voiceBound) return;
+  const btn = el.querySelector('[data-voice-play]');
+  if (!btn) return;
+  el.dataset.voiceBound = '1';
+  const wave = el.querySelector('.voice-wave');
+  const durEl = el.querySelector('.voice-dur');
+  const speedBtn = el.querySelector('[data-voice-speed]');
+  let speed = 1;
+  if (speedBtn) speedBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
+    speedBtn.textContent = speed + 'x';
+    if (currentVoice && currentVoice.btn === btn) currentVoice.audio.playbackRate = speed;
+  });
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (currentVoice && currentVoice.btn === btn) {
+      if (currentVoice.audio.paused) { currentVoice.audio.play().catch(() => {}); btn.innerHTML = icon('pause'); }
+      else { currentVoice.audio.pause(); btn.innerHTML = icon('play'); }
+      return;
+    }
+    stopCurrentVoice();
+    const audio = new Audio(msg.body);
+    audio.playbackRate = speed;
+    const entry = { audio, btn, wave, durEl, duration: msg.duration || 0 };
+    currentVoice = entry;
+    btn.innerHTML = icon('pause');
+    audio.addEventListener('timeupdate', () => {
+      const total = audio.duration && isFinite(audio.duration) ? audio.duration : (msg.duration || 0);
+      if (!total) return;
+      const ratio = Math.min(1, audio.currentTime / total);
+      if (wave) $$('span', wave).forEach((b, i, all) => b.classList.toggle('played', i / all.length <= ratio));
+      if (durEl) durEl.textContent = fmtDur(audio.currentTime) + ' / ' + fmtDur(total);
+    });
+    audio.addEventListener('ended', () => { if (currentVoice === entry) stopCurrentVoice(); });
+    audio.addEventListener('error', () => { toast('Could not play that voice message.'); if (currentVoice === entry) stopCurrentVoice(); });
+    audio.play().catch(() => { toast('Tap play again to listen.'); btn.innerHTML = icon('play'); });
+  });
+}
+function pickVoiceMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/aac'];
+  for (const t of types) { try { if (MediaRecorder.isTypeSupported(t)) return t; } catch (e) { /* try next */ } }
+  return '';
+}
+function attachVoiceRecorder(btn, onSend) {
+  if (!btn || btn.dataset.voiceBound) return;
+  btn.dataset.voiceBound = '1';
+  let rec = null, stream = null, chunks = [], startedAt = 0, timer = null, ui = null;
+  let locked = false, cancelArmed = false, releasedEarly = false, startX = 0, startY = 0, actx = null, analyser = null, raf = 0;
+  function cleanupUi() {
+    clearInterval(timer); cancelAnimationFrame(raf);
+    if (ui) { ui.remove(); ui = null; }
+    btn.classList.remove('recording');
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (actx) { actx.close().catch(() => {}); actx = null; analyser = null; }
+    rec = null; locked = false; cancelArmed = false;
+  }
+  function showUi() {
+    ui = document.createElement('div');
+    ui.className = 'voice-rec';
+    ui.innerHTML = '<span class="voice-rec-dot"></span><span class="voice-rec-time">0:00</span>' +
+      '<span class="voice-rec-wave">' + '<span></span>'.repeat(18) + '</span>' +
+      '<span class="voice-rec-hint">Slide left to cancel · up to lock</span>' +
+      '<button class="voice-rec-cancel hidden" title="Cancel recording">' + icon('trash') + '</button>' +
+      '<button class="voice-rec-send hidden" title="Send voice message">' + icon('send') + '</button>';
+    document.body.appendChild(ui);
+    ui.querySelector('.voice-rec-cancel').addEventListener('click', () => finish(false));
+    ui.querySelector('.voice-rec-send').addEventListener('click', () => finish(true));
+  }
+  function setLocked() {
+    if (locked || !ui) return;
+    locked = true; buzz();
+    ui.classList.add('locked');
+    ui.querySelector('.voice-rec-hint').textContent = 'Locked — tap send when done';
+    ui.querySelector('.voice-rec-cancel').classList.remove('hidden');
+    ui.querySelector('.voice-rec-send').classList.remove('hidden');
+  }
+  function finish(send) {
+    if (!rec) { cleanupUi(); return; }
+    const duration = (Date.now() - startedAt) / 1000;
+    const r = rec;
+    r.onstop = () => {
+      const blob = new Blob(chunks, { type: r.mimeType || 'audio/webm' });
+      cleanupUi();
+      if (!send) return;
+      if (duration < 0.5) { toast('Hold the mic a little longer to record.'); return; }
+      if (blob.size > 1500000) { toast('Voice message too large.'); return; }
+      const reader = new FileReader();
+      reader.onload = () => onSend({ body: reader.result, duration: Math.min(duration, VOICE_MAX_SEC) });
+      reader.readAsDataURL(blob);
+    };
+    try { r.stop(); } catch (e) { cleanupUi(); }
+  }
+  async function start() {
+    if (rec) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('Voice recording is not supported in this browser.');
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      toast('Microphone permission denied — allow mic access to send voice messages.');
+      return;
+    }
+    chunks = []; releasedEarly = false;
+    const mime = pickVoiceMime();
+    try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 }); }
+    catch (e) { rec = new MediaRecorder(stream); }
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    startedAt = Date.now();
+    rec.start(250);
+    btn.classList.add('recording');
+    showUi();
+    buzz();
+    /* live waveform from mic level (falls back to gentle random bars) */
+    try {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      analyser = actx.createAnalyser(); analyser.fftSize = 64;
+      actx.createMediaStreamSource(stream).connect(analyser);
+    } catch (e) { analyser = null; }
+    const bars = $$('.voice-rec-wave span', ui);
+    const data = new Uint8Array(32);
+    const draw = () => {
+      if (!ui) return;
+      if (analyser) analyser.getByteFrequencyData(data);
+      bars.forEach((b, i) => {
+        const v = analyser ? data[i % data.length] / 255 : 0.25 + Math.random() * 0.5;
+        b.style.height = Math.max(12, Math.min(100, v * 130)) + '%';
+      });
+      raf = requestAnimationFrame(draw);
+    };
+    draw();
+    timer = setInterval(() => {
+      const sec = (Date.now() - startedAt) / 1000;
+      const t = ui && ui.querySelector('.voice-rec-time');
+      if (t) t.textContent = fmtDur(sec);
+      if (sec >= VOICE_MAX_SEC) finish(true);
+    }, 200);
+    if (releasedEarly) setLocked(); /* permission prompt ate the hold — stay open */
+  }
+  btn.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    startX = e.clientX; startY = e.clientY; cancelArmed = false;
+    try { btn.setPointerCapture(e.pointerId); } catch (err) { /* mouse */ }
+    start();
+  });
+  btn.addEventListener('pointermove', e => {
+    if (!rec || locked) return;
+    const dx = e.clientX - startX, dy = e.clientY - startY;
+    if (dy < -70) { setLocked(); return; }
+    cancelArmed = dx < -70;
+    if (ui) {
+      ui.classList.toggle('cancel-armed', cancelArmed);
+      ui.querySelector('.voice-rec-hint').textContent = cancelArmed ? 'Release to cancel' : 'Slide left to cancel · up to lock';
+    }
+  });
+  function release() {
+    if (locked) return;
+    if (!rec) { releasedEarly = true; return; }
+    finish(!cancelArmed);
+  }
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', () => { if (!locked) finish(false); });
+  btn.addEventListener('contextmenu', e => e.preventDefault());
+}
+
 const state = {
   user: null, config: { telegramUrl: '', announcement: '', freeDailyConnections: 0, vipDailyConnections: 0 },
   socket: null,
@@ -383,7 +591,7 @@ function renderChrome(route) {
       (u && u.role === 'admin' ? '<a href="#/admin" class="' + (route === 'admin' ? 'active' : '') + '">' + icon('shield') + ' Admin</a>' : '') +
       '<a href="#/settings" class="keep">' + (u ? esc(u.guestCode || u.displayName) : '' + icon('sliders') + ' Settings') + '</a>' +
       (u && u.role === 'admin' ? '<a href="#" id="nav-logout" class="keep">Log out</a>' : '');
-  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219o" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
+  $('#topbar').innerHTML = '<div class="nav"><a class="logo" href="#/"><img class="logo-img" src="/logo.png?v=20261219p" alt="AnonChatBD logo" width="40" height="40"><span>AnonChatBD</span></a>' +
     '<nav class="nav-links">' + links + '</nav></div>';
   const lo = $('#nav-logout');
   if (lo) lo.addEventListener('click', async e => {
@@ -631,7 +839,7 @@ function bindHome() {
   if (t) t.addEventListener('click', () => startGuestChat());
 }
 function viewHome() {
-  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219o" alt="AnonChatBD logo">' +
+  return '<section class="hero"><img class="hero-logo" src="/logo.png?v=20261219p" alt="AnonChatBD logo">' +
     '<h1>Talk to a stranger.<br><span class="grad">No signup. Just talk.</span></h1>' +
     '<p class="sub">Anonymous text chat, made for Bangladesh. 18+ only.</p></section>' +
     guestFormHtml() +
@@ -775,11 +983,13 @@ function viewChat() {
     '<button class="icon-btn" id="image-btn" title="Send image">' + icon('image') + '</button>' +
     '<input type="file" id="image-input" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">' +
     '<textarea id="composer-input" rows="1" placeholder="Type a message…" maxlength="1000"></textarea>' +
+    '<button class="icon-btn mic-btn" id="mic-btn" title="Hold to record voice message">' + icon('mic') + '</button>' +
     '<button class="send-btn" id="send-btn" title="Send">' + icon('send') + '</button></div></div>';
 }
 function msgHtml(msg, mine) {
   let inner = '';
-  if (msg.type === 'sticker') inner = '<span class="sticker">' + esc(msg.body.replace(/^vip-/, '')) + '</span>';
+  if (msg.type === 'voice') inner = voiceHtml(msg);
+  else if (msg.type === 'sticker') inner = '<span class="sticker">' + esc(msg.body.replace(/^vip-/, '')) + '</span>';
   else if (msg.type === 'image') inner = '<img class="chat-img blurred" src="' + esc(msg.body) + '" alt="Shared image (tap to reveal)"><span class="meta">Tap image to reveal</span>';
   else if (msg.type === 'gif') inner = '<img class="chat-img" src="' + esc(msg.body) + '" alt="GIF">';
   else inner = esc(msg.body).replace(/\n/g, '<br>');
@@ -800,6 +1010,7 @@ function bindMessageEl(el, msg, mine) {
   if (!el) return;
   const img = el.querySelector('img.blurred');
   if (img) img.addEventListener('click', e => { e.stopPropagation(); img.classList.remove('blurred'); });
+  bindVoice(el, msg);
   bindMsgActions(el, msg, {
     mine: !!mine,
     onReply: () => {
@@ -835,14 +1046,14 @@ function renderTyping() {
     box.scrollTop = box.scrollHeight;
   } else if (!state.chat.typing && existing) existing.remove();
 }
-function sendChat(type, body) {
+function sendChat(type, body, duration) {
   const reply = state.chat.reply;
-  const msg = { id: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), type, body, at: Date.now(), status: 'Sending', mine: true,
+  const msg = { id: 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), type, body, duration: duration || null, at: Date.now(), status: 'Sending', mine: true,
     quote: reply ? { id: reply.id, alias: reply.alias, text: reply.text } : null, reactions: { counts: {}, mine: null } };
   state.chat.reply = null; renderChatReplyBar();
   state.chat.msgs.push(msg);
   appendMessage(msg, true);
-  state.socket.emit('message', { type, body, clientId: msg.id, replyTo: reply ? reply.id : undefined });
+  state.socket.emit('message', { type, body, duration: duration || undefined, clientId: msg.id, replyTo: reply ? reply.id : undefined });
   /* mark delivered optimistically after a tick if server confirms via messageDelivered with server id —
      handled by mapping below */
   setTimeout(() => { if (msg.status === 'Sending') { msg.status = 'Sent'; updateMsgMeta(msg.id); } }, 900);
@@ -961,6 +1172,7 @@ function bindChat() {
   };
   $('#send-btn').addEventListener('click', doSend);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
+  attachVoiceRecorder($('#mic-btn'), v => sendChat('voice', v.body, v.duration));
   $('#sticker-btn').addEventListener('click', () => togglePicker('stickers'));
   $('#image-btn').addEventListener('click', () => $('#image-input').click());
   $('#image-input').addEventListener('change', e => {
@@ -1168,11 +1380,12 @@ async function bindInbox() {
 }
 function dmMsgHtml(m, mine) {
   return '<div class="msg ' + (mine ? 'me' : 'them') + '" data-dmid="' + esc(m.id) + '">' +
-    quoteHtml(m.quote) + esc(m.body).replace(/\n/g, '<br>') +
+    quoteHtml(m.quote) + (m.type === 'voice' ? voiceHtml(m) : esc(m.body).replace(/\n/g, '<br>')) +
     '<span class="meta">' + fmtTime(m.at) + (mine ? ' · ' + (m.readAt ? 'Seen' : 'Sent') : '') + '</span>' +
     reactionsHtml(m.reactions) + msgActionsHtml() + '</div>';
 }
 function bindDmMsgEl(el, m, mine, username) {
+  bindVoice(el, m);
   bindMsgActions(el, m, {
     mine: !!mine,
     onReply: () => {
@@ -1225,6 +1438,7 @@ function viewDmThread(username) {
     '<div class="messages" id="dm-messages"><div class="sys-msg">Loading…</div></div>' +
     '<div id="dm-reply-slot"></div>' +
     '<div class="composer"><textarea id="dm-input" rows="1" placeholder="Write a message…" maxlength="1000"></textarea>' +
+    '<button class="icon-btn mic-btn" id="dm-mic-btn" title="Hold to record voice message">' + icon('mic') + '</button>' +
     '<button class="send-btn" id="dm-send" title="Send">' + icon('send') + '</button></div></div>';
 }
 async function bindDmThread(username) {
@@ -1247,10 +1461,10 @@ async function bindDmThread(username) {
     loadInboxUnread();
     if (d.blocked) {
       box.insertAdjacentHTML('beforeend', '<div class="sys-msg">' + icon('ban') + ' Blocked — you cannot message this user.</div>');
-      $('#dm-input').disabled = true; $('#dm-send').disabled = true;
+      $('#dm-input').disabled = true; $('#dm-send').disabled = true; $('#dm-mic-btn').disabled = true;
     } else if (!d.canSend) {
       premiumModal('Messaging specific users first is a Premium feature. Friends can always message each other free.');
-      $('#dm-input').disabled = true; $('#dm-send').disabled = true;
+      $('#dm-input').disabled = true; $('#dm-send').disabled = true; $('#dm-mic-btn').disabled = true;
       $('#dm-input').placeholder = 'Add as friend in chat, or go Premium…';
     }
   } catch (err) {
@@ -1282,6 +1496,16 @@ async function bindDmThread(username) {
       else toast('' + err.message);
     }
   };
+  attachVoiceRecorder($('#dm-mic-btn'), async v => {
+    const reply = state.inbox.reply;
+    try {
+      const d = await post('/api/inbox/' + encodeURIComponent(username),
+        { type: 'voice', body: v.body, duration: v.duration, replyTo: reply ? reply.id : undefined });
+      state.inbox.reply = null; renderDmReplyBar();
+      state.inbox.messages.push(Object.assign({}, d.message, { mine: true }));
+      appendDmMessage(d.message, true, username);
+    } catch (err) { toast('' + err.message); }
+  });
   $('#dm-send').addEventListener('click', doSend);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
   const dmBlock = () => {
@@ -1365,7 +1589,7 @@ function channelMsgHtml(m) {
     '<span class="channel-time">' + fmtTime(m.at) + '</span>' +
     (m.mine ? '' : '<button class="channel-report" data-report-msg="' + esc(m.id) + '" title="Report this message">' + icon('flag') + '</button>') +
     msgActionsHtml() +
-    '</div>' + quoteHtml(m.quote) + '<div class="channel-msg-body">' + esc(m.body).replace(/\n/g, '<br>') + '</div>' +
+    '</div>' + quoteHtml(m.quote) + '<div class="channel-msg-body">' + (m.type === 'voice' ? voiceHtml(m) : esc(m.body).replace(/\n/g, '<br>')) + '</div>' +
     reactionsHtml(m.reactions) + '</div></div>';
 }
 function appendChannelMessage(m) {
@@ -1384,6 +1608,7 @@ function renderChannelTyping() {
   el.textContent = state.channels.typingAlias ? state.channels.typingAlias + ' is typing…' : '';
 }
 function bindChannelMsgEl(el, m) {
+  bindVoice(el, m);
   bindMsgActions(el, m, {
     mine: !!m.mine,
     onReply: () => {
@@ -1445,6 +1670,7 @@ function viewChannel(slug) {
     '<div id="channel-picker-slot"></div><div id="channel-reply-slot"></div>' +
     '<div class="composer"><button class="icon-btn" id="channel-emoji-btn" title="Emoji">' + icon('smile') + '</button>' +
     '<textarea id="channel-input" rows="1" placeholder="Message #' + esc(slug) + '…" maxlength="500"></textarea>' +
+    '<button class="icon-btn mic-btn" id="channel-mic-btn" title="Hold to record voice message">' + icon('mic') + '</button>' +
     '<button class="send-btn" id="channel-send" title="Send">' + icon('send') + '</button></div></div>';
 }
 function bindChannel(slug) {
@@ -1488,6 +1714,13 @@ function bindChannel(slug) {
       else { state.channels.reply = null; renderChannelReplyBar(); }
     });
   };
+  attachVoiceRecorder($('#channel-mic-btn'), v => {
+    const reply = state.channels.reply;
+    state.socket.emit('channelMessage', { slug, type: 'voice', body: v.body, duration: v.duration, replyTo: reply ? reply.id : undefined }, res => {
+      if (res && !res.ok) toast('' + res.error);
+      else { state.channels.reply = null; renderChannelReplyBar(); }
+    });
+  });
   $('#channel-send').addEventListener('click', doSend);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
   $('#channel-emoji-btn').addEventListener('click', () => {
@@ -1533,6 +1766,7 @@ function viewPrivacy() {
     'except the short snapshot attached to a report you choose to send, kept for moderation. ' +
     '<strong>Channel messages are stored</strong> (last messages in each public channel, shown to everyone who enters under your hidden codename) so the group conversation continues. ' +
     '<strong>Friends inbox messages are stored</strong> so you and your friend can read your thread later; they are deleted if you delete your guest identity. ' +
+    'Voice messages work the same way: random-chat voice is session-only, channel and Friends voice messages are stored with that conversation. Your microphone is used only while you hold the mic button to record. ' +
     'Automated abuse-filter flags and reports may be sent to the administrator\'s private Telegram bot.</p>' +
     '<h2>No profiles</h2><p>There are no viewable profiles on AnonChatBD. Everyone appears under a hidden codename with a random anime avatar — nobody, free or Premium, can view your profile or personal details.</p>' +
     '<h2>Cookies & local storage</h2><p>One essential session cookie plus a random guest token in your browser keep your guest identity, Premium and friends on this device. Clearing browser data creates a new guest. No advertising trackers.</p>' +
