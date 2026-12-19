@@ -109,6 +109,20 @@ const uid = () => crypto.randomBytes(12).toString('hex');
 const now = () => Date.now();
 const todayUTC = () => new Date().toISOString().slice(0, 10);
 const clean = (v, max) => String(v == null ? '' : v).trim().slice(0, max || 200);
+/* Reply quotes + reactions (random chat, channels, friends DM). */
+const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
+const validReaction = e => e === '' || REACTION_EMOJIS.includes(e);
+function reactionsSummary(reactions, viewerId) {
+  const counts = {};
+  for (const e of Object.values(reactions || {})) counts[e] = (counts[e] || 0) + 1;
+  return { counts, mine: (reactions && viewerId && reactions[viewerId]) || null };
+}
+function quoteSnippet(type, body) {
+  if (type === 'image') return '🖼️ Photo';
+  if (type === 'gif') return '🎞️ GIF';
+  if (type === 'sticker') return '🎨 Sticker';
+  return String(body || '').slice(0, 140);
+}
 function hashSecret(secret, salt) {
   salt = salt || crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(String(secret), salt, 64).toString('hex');
@@ -878,7 +892,9 @@ const dmMessagesFor = (a, b) => all('dm_messages')
   .filter(m => m.threadId === dmThreadId(a, b)).sort((x, y) => x.at - y.at);
 function dmPublic(m, viewerId) {
   return { id: m._id, fromId: m.fromId, toId: m.toId, mine: m.fromId === viewerId,
-    body: m.body, at: m.at, readAt: m.readAt || null };
+    body: m.body, at: m.at, readAt: m.readAt || null,
+    quote: m.quote ? { id: m.quote.id, alias: m.quote.fromId === viewerId ? 'You' : m.quote.alias, text: m.quote.text } : null,
+    reactions: reactionsSummary(m.reactions, viewerId) };
 }
 function dmTarget(req, res) {
   const target = findByIdentifier(req.params.username);
@@ -964,8 +980,18 @@ app.post('/api/inbox/:username', requireAuth, async (req, res) => {
     }
     const body = clean((req.body || {}).body, 1000);
     if (!body) return res.status(400).json({ error: 'Write a message first.' });
+    let quote = null;
+    const replyTo = clean((req.body || {}).replyTo, 60);
+    if (replyTo) {
+      const q = existing.find(m => m._id === replyTo);
+      if (!q) return res.status(400).json({ error: 'That message is not in this conversation.' });
+      const qAuthor = get('users', q.fromId);
+      quote = { id: q._id, fromId: q.fromId,
+        alias: qAuthor ? (qAuthor.displayName || qAuthor.username) : 'Friend',
+        text: quoteSnippet('text', q.body) };
+    }
     const msg = { _id: uid(), threadId: dmThreadId(me._id, target._id),
-      fromId: me._id, toId: target._id, body, at: now(), readAt: null };
+      fromId: me._id, toId: target._id, body, at: now(), readAt: null, quote, reactions: {} };
     await put('dm_messages', msg);
     usageFor(me._id).messages += 1;
     await put('usage', usageFor(me._id));
@@ -977,6 +1003,20 @@ app.post('/api/inbox/:username', requireAuth, async (req, res) => {
     if (detection.flagged) await flagMessage(me, target, body, detection, 'direct inbox');
     res.json({ ok: true, message: dmPublic(msg, me._id) });
   } catch (e) { console.error(e); res.status(500).json({ error: 'Message failed. Please retry.' }); }
+});
+app.post('/api/inbox/:username/messages/:id/reaction', requireAuth, async (req, res) => {
+  const target = dmTarget(req, res);
+  if (!target) return;
+  const emoji = String((req.body || {}).emoji == null ? '' : req.body.emoji);
+  if (!validReaction(emoji)) return res.status(400).json({ error: 'Invalid reaction.' });
+  const msg = dmMessagesFor(req.user._id, target._id).find(m => m._id === req.params.id);
+  if (!msg) return res.status(404).json({ error: 'That message is not in this conversation.' });
+  msg.reactions = msg.reactions || {};
+  if (emoji) msg.reactions[req.user._id] = emoji; else delete msg.reactions[req.user._id];
+  await put('dm_messages', msg);
+  emitToUser(target._id, 'dmReaction', { username: displayId(req.user), id: msg._id,
+    reactions: reactionsSummary(msg.reactions, target._id) });
+  res.json({ ok: true, id: msg._id, reactions: reactionsSummary(msg.reactions, req.user._id) });
 });
 app.post('/api/inbox/:username/block', requireAuth, async (req, res) => {
   const target = dmTarget(req, res);
@@ -1373,7 +1413,9 @@ function channelPublicMessage(m, viewerId) {
   return { id: m._id, channel: m.channel, alias: m.alias, body: m.body,
     at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId,
     avatar: m.avatar || (author ? animeAvatar(author) : ANIME_AVATARS[0]),
-    online: isUserOnline(m.userId) };
+    online: isUserOnline(m.userId),
+    quote: m.quote ? { id: m.quote.id, alias: m.quote.alias, text: m.quote.text } : null,
+    reactions: reactionsSummary(m.reactions, viewerId) };
 }
 function channelHistory(slug, viewerId) {
   return all('channel_messages').filter(m => m.channel === slug)
@@ -1394,7 +1436,7 @@ function partnerPayload(partnerUser, viewerUser, alias) {
 async function startRoom(a, b) {
   removeFromQueue(a.socket); removeFromQueue(b.socket);
   const roomId = uid();
-  const room = { id: roomId, mode: a.mode, members: [a.socket, b.socket], messages: [], createdAt: now() };
+  const room = { id: roomId, mode: a.mode, members: [a.socket, b.socket], messages: [], chatMsgs: new Map(), createdAt: now() };
   rooms.set(roomId, room);
   a.socket.data.roomId = roomId; b.socket.data.roomId = roomId;
   a.socket.data.mode = a.mode; b.socket.data.mode = b.mode;
@@ -1517,10 +1559,21 @@ io.on('connection', socket => {
       if (type === 'gif' && !/^https:\/\/[^\s]+$/.test(body))
         return socket.emit('chatError', { message: 'Invalid GIF.' });
       const clientId = clean(payload && payload.clientId, 60);
+      let quote = null;
+      const replyTo = clean(payload && payload.replyTo, 60);
+      if (replyTo) {
+        const q = room.chatMsgs.get(replyTo);
+        if (!q) return socket.emit('chatError', { message: 'That message is not in this chat.' });
+        quote = { id: q.id, alias: q.alias, text: q.text };
+      }
       const msg = {
         id: /^[a-zA-Z0-9-]{4,60}$/.test(clientId) ? clientId : uid(),
-        from: socket.data.alias || 'Stranger', type, body, at: now(),
+        from: socket.data.alias || 'Stranger', type, body, at: now(), quote,
+        reactions: { counts: {}, mine: null },
       };
+      room.chatMsgs.set(msg.id, { id: msg.id, alias: msg.from,
+        text: quoteSnippet(type, body), reactions: {} });
+      if (room.chatMsgs.size > 200) room.chatMsgs.delete(room.chatMsgs.keys().next().value);
       room.messages.push({ from: user.username, type, body: type === 'image' ? '[image]' : body.slice(0, 500), at: msg.at });
       if (room.messages.length > 30) room.messages.shift();
       usage.messages += 1;
@@ -1546,10 +1599,15 @@ io.on('connection', socket => {
     if (partner) partner.emit('seen', { id: clean(payload && payload.id, 40) });
   });
   socket.on('reaction', (payload) => {
+    const room = rooms.get(socket.data.roomId);
     const partner = partnerSocket();
-    if (partner) partner.emit('reaction', {
-      id: clean(payload && payload.id, 40), emoji: clean(payload && payload.emoji, 8),
-    });
+    const emoji = String(payload && payload.emoji != null ? payload.emoji : '');
+    if (!room || !partner || !validReaction(emoji)) return;
+    const entry = room.chatMsgs.get(clean(payload && payload.id, 60));
+    if (!entry) return;
+    if (emoji) entry.reactions[user._id] = emoji; else delete entry.reactions[user._id];
+    socket.emit('reaction', { id: entry.id, reactions: reactionsSummary(entry.reactions, user._id) });
+    partner.emit('reaction', { id: entry.id, reactions: reactionsSummary(entry.reactions, partner.data.user._id) });
   });
   /* Video chat was removed: WebRTC signaling is rejected, never relayed. */
   socket.on('signal', () => {
@@ -1685,10 +1743,18 @@ io.on('connection', socket => {
         socket.emit('chatError', { message: e }); return ack({ ok: false, error: e });
       }
       socket.data.lastChannelPostAt = now();
+      let quote = null;
+      const replyTo = clean(payload && payload.replyTo, 60);
+      if (replyTo) {
+        const q = get('channel_messages', replyTo);
+        if (!q || q.channel !== channel.slug)
+          return ack({ ok: false, error: 'That message is not in this channel.' });
+        quote = { id: q._id, alias: q.alias, text: quoteSnippet('text', q.body) };
+      }
       const fresh = get('users', user._id) || user;
       const msg = { _id: uid(), channel: channel.slug, userId: fresh._id,
         username: fresh.username, alias: socket.data.channelAlias || channelAlias(fresh, channel.slug),
-        body, at: now(), vip: isVip(fresh) };
+        body, at: now(), vip: isVip(fresh), quote, reactions: {} };
       await put('channel_messages', msg);
       /* keep storage bounded: prune oldest beyond the keep limit */
       const mine = all('channel_messages').filter(m => m.channel === channel.slug)
@@ -1705,6 +1771,26 @@ io.on('connection', socket => {
       const detection = detectAbuse(body);
       if (detection.flagged) await flagMessage(fresh, null, body, detection, 'channel #' + channel.slug);
     } catch (e) { console.error(e); ack({ ok: false, error: 'Message failed. Please retry.' }); }
+  });
+  socket.on('channelReaction', async (payload, cb) => {
+    const ack = typeof cb === 'function' ? cb : () => {};
+    const slug = socket.data.channelSlug;
+    const emoji = String(payload && payload.emoji != null ? payload.emoji : '');
+    if (!slug || !validReaction(emoji)) return ack({ ok: false, error: 'Invalid reaction.' });
+    const err = channelAccessError();
+    if (err) return ack({ ok: false, error: err });
+    const msg = get('channel_messages', clean(payload && payload.messageId, 60));
+    if (!msg || msg.channel !== slug)
+      return ack({ ok: false, error: 'That message is not in this channel.' });
+    msg.reactions = msg.reactions || {};
+    if (emoji) msg.reactions[user._id] = emoji; else delete msg.reactions[user._id];
+    await put('channel_messages', msg);
+    io.sockets.sockets.forEach(s => {
+      if (s.data.channelSlug === slug)
+        s.emit('channelReaction', { channel: slug, id: msg._id,
+          reactions: reactionsSummary(msg.reactions, s.data.user && s.data.user._id) });
+    });
+    ack({ ok: true, id: msg._id, reactions: reactionsSummary(msg.reactions, user._id) });
   });
   socket.on('channelTyping', (payload) => {
     const slug = socket.data.channelSlug;
