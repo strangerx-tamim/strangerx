@@ -33,3 +33,9 @@ CREATE TABLE IF NOT EXISTS sx_friends          (id TEXT PRIMARY KEY, data JSONB 
 -- friends: {aId, bId, at} — mutual-consent friends from random chat (guest identities).
 -- users in guest mode: {guest:true, guestCode:'SX-XXXXXX', guestTokenHash, country, vipUntil, ...} (+ legacy gender/lookingFor)
 -- Public signup/login is disabled; only the admin account has email/password.
+CREATE TABLE IF NOT EXISTS sx_channel_messages (id TEXT PRIMARY KEY, data JSONB NOT NULL);
+-- channel_messages: {channel:<slug>, userId, username (internal,
+-- moderation only), alias (hidden codename shown publicly), body, at, vip}
+-- Public channels: 14 broad sectors seeded in server.js (#general #gaming #movies
+-- #anime #sports #music #study #tech #memes #food #travel #dhaka #jobs #help).
+-- Last 50 messages per channel are shown on join; storage pruned to 500/channel.
