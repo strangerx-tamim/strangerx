@@ -52,6 +52,16 @@ report/block moderation, and a full **admin dashboard**.
   deletes their channel messages.
 - **Honest counts:** the only number shown is the real count of guests currently inside
   a channel. No fake messages, no fake online/member counts.
+
+## ✨ Minimal design + real online/offline presence (2026-12-19)
+
+- Clean minimal dark glass design (violet→cyan, matching the logo), mobile-first,
+  floating pill bottom nav, chat-first landing with a simple setup card.
+- **Real presence only:** green Online / grey Offline dots for the random-chat
+  stranger (flips live when they disconnect), friends (list + DM header) and
+  channel members (avatar dots + per-channel online count).
+- The setup/home shows a live **"N people online now"** pill from actual connected
+  guest sockets (`GET /api/presence` + socket `presence` broadcasts) — never faked.
 - **Safety:** same abuse filter as random chat/DM (flagged channel messages alert the
   admin Telegram bot and count toward auto-suspend), banned/suspended guests cannot
   join or post, anti-spam rate limit (min ~0.6s between posts, 30/min, max 500 chars),
