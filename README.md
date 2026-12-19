@@ -3,7 +3,8 @@
 A complete random stranger chat platform: **guest-only — no signup, just talk.**
 One-tap random **text** matchmaking (text-only — no video), optional guest photo/privacy
 settings, **Premium activation codes** you sell via Telegram, unlimited chat for free and
-Premium guests, mutual-consent friends inbox, report/block moderation, and a full **admin dashboard**.
+Premium guests, mutual-consent friends inbox, Discord-style public **channels**,
+report/block moderation, and a full **admin dashboard**.
 18+ only.
 
 > Rebranded from STRANGERX to **AnonChatBD** (2026-12-19). Internal identifiers intentionally unchanged so existing guests/Premium keep working: guest codes stay `SX-XXXXXX`, DB tables stay `sx_*`, localStorage keys and the session cookie keep their names, and the existing GitHub repo / Render service keep their `strangerx` names.
@@ -31,6 +32,31 @@ Premium guests, mutual-consent friends inbox, report/block moderation, and a ful
   specific users first. There is no identity search.
 - Optional guest avatar/photo upload lives in Settings (never mandatory): blurred placeholder
   for free partners, clear only for Premium and only if the owner's privacy toggle allows it.
+
+
+## 📢 Public channels (Discord-style group chat)
+
+- **14 broad-sector channels** (seeded in `server.js`): **💬 #general, 🎮 #gaming,
+  🎬 #movies, 🍥 #anime, 🏆 #sports, 🎵 #music, 📚 #study, 💻 #tech, 😂 #memes,
+  🍔 #food, ✈️ #travel, 🏙️ #dhaka, 💼 #jobs, 🆘 #help**. Broad sectors only —
+  no sub-sector duplicates (no #free-fire/#pubg-mobile under gaming, no
+  #cricket/#football under sports). Routes: `#/channels` (list) and `#/channels/<slug>` (full-screen group chat);
+  "Channels" is in the top nav and the mobile bottom nav.
+- Everyone can enter as a guest (18+ confirmation, same guest identity — no signup)
+  and group-chat in realtime (Socket.IO rooms). Sender is shown only under a **hidden
+  codename alias** that is stable for that guest inside that channel and different in
+  other channels; real name/guest code/user id are never sent to other guests.
+- **History:** last 50 messages per channel are loaded on join, persisted in the
+  auto-created `sx_channel_messages` table (local `data/state.json` fallback); storage
+  is pruned to the newest 500 messages per channel. Deleting a guest identity also
+  deletes their channel messages.
+- **Honest counts:** the only number shown is the real count of guests currently inside
+  a channel. No fake messages, no fake online/member counts.
+- **Safety:** same abuse filter as random chat/DM (flagged channel messages alert the
+  admin Telegram bot and count toward auto-suspend), banned/suspended guests cannot
+  join or post, anti-spam rate limit (min ~0.6s between posts, 30/min, max 500 chars),
+  and a 🚩 report button on every message (goes to the same admin reports queue with a
+  snapshot; ban from Telegram with `#ban SX-XXXXXX` as usual).
 
 **Stack:** Node.js + Express + Socket.IO (realtime text chat) + PostgreSQL.
 One single app — no build step. Runs on free hosting.
