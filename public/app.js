@@ -8,6 +8,7 @@ const state = {
   socket: null,
   chat: { status: 'idle', partner: null, roomId: null, msgs: [], typing: false, prefs: null },
   inbox: { conversations: [], unread: 0, threadUser: null, messages: [], canSend: false, blocked: false, typing: false },
+  channels: { list: [], current: null, info: null, alias: '', messages: [], presence: 0, typingAlias: '' },
 };
 const ui = Object.assign({ theme: 'dark', wallpaper: 'none', font: 16, sound: true, notifications: false },
   JSON.parse(localStorage.getItem('sx_ui') || '{}'));
@@ -113,6 +114,7 @@ function renderChrome(route) {
   const u = state.user;
   const links =
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '">💬 Chat</a>' +
+      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '">📢 Channels</a>' +
       '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '">🤝 Friends' +
         (state.inbox.unread ? ' <span class="pill pill-gold">' + state.inbox.unread + '</span>' : '') + '</a>' +
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '">👑 Premium</a>' +
@@ -137,6 +139,7 @@ function renderChrome(route) {
   $('#bottomnav').innerHTML =
       '<a href="#/" class="' + (route === 'home' ? 'active' : '') + '"><span>🏠</span>Home</a>' +
       '<a href="#/chat" class="' + (route === 'chat' ? 'active' : '') + '"><span>💬</span>Chat</a>' +
+      '<a href="#/channels" class="' + (route.indexOf('channels') === 0 ? 'active' : '') + '"><span>📢</span>Channels</a>' +
       '<a href="#/inbox" class="' + (route.indexOf('inbox') === 0 ? 'active' : '') + '"><span>🤝</span>Friends' +
         (state.inbox.unread ? ' (' + state.inbox.unread + ')' : '') + '</a>' +
       '<a href="#/premium" class="' + (route === 'premium' ? 'active' : '') + '"><span>👑</span>Premium</a>';
@@ -203,6 +206,31 @@ function connectSocket() {
   socket.on('reported', () => toast('🛡️ Report sent. Our team will review it. Thank you.'));
   socket.on('blocked', () => { state.chat.status = 'left'; toast('🚫 Stranger blocked. You will not be matched again.'); if (isChatRoute()) render(); });
   socket.on('requeue', d => { findStranger(d.prefs); });
+  socket.on('channelJoined', d => {
+    if (state.channels.current !== d.channel.slug) return;
+    state.channels.info = d.channel; state.channels.alias = d.alias;
+    state.channels.messages = d.messages || []; state.channels.presence = d.channel.presence || 0;
+    if (route() === 'channels/' + d.channel.slug) render();
+  });
+  socket.on('channelMessage', msg => {
+    if (state.channels.current !== msg.channel) return;
+    if (!state.channels.messages.some(m => m.id === msg.id)) state.channels.messages.push(msg);
+    if (route() === 'channels/' + msg.channel) { appendChannelMessage(msg); if (!msg.mine) beep(); }
+  });
+  socket.on('channelPresence', d => {
+    if (state.channels.current === d.channel) {
+      state.channels.presence = d.presence;
+      const el = $('#channel-presence');
+      if (el) el.textContent = presenceText(d.presence);
+    }
+    const item = state.channels.list.find(c => c.slug === d.channel);
+    if (item) item.presence = d.presence;
+  });
+  socket.on('channelTyping', d => {
+    if (state.channels.current !== d.channel) return;
+    state.channels.typingAlias = d.typing ? d.alias : '';
+    renderChannelTyping();
+  });
   socket.on('dmMessage', d => {
     state.inbox.unread += 1;
     beep();
@@ -282,7 +310,8 @@ function guestFormHtml() {
     '<label class="check"><input type="checkbox" id="guest-18"' + (g.confirm18 ? ' checked' : '') +
     '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
     '<div class="hero-cta" style="margin-top:8px">' +
-    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button></div>' +
+    '<button class="btn btn-primary" id="start-text" style="font-size:17px;padding:17px 30px">💬 Start chatting</button>' +
+    '<a class="btn btn-ghost" href="#/channels" style="font-size:17px;padding:17px 30px">📢 Join channels</a></div>' +
     '<p class="center mt muted">⚡ Instant matching with a real stranger — no fake profiles, ever. ' +
     'In chat you appear under a hidden codename that changes every match.</p></div>';
 }
@@ -322,6 +351,7 @@ function viewHome() {
     feature('⚡', 'Instant Matchmaking', 'One tap and you are talking to a real stranger — no account, no profile to complete.') +
     feature('🎭', 'Stay Anonymous', 'A hidden codename in every chat. Only Premium members can view what your privacy settings allow.') +
     feature('🇧🇩', 'Bangladesh or Worldwide', 'Match only with people in Bangladesh, or open it up to strangers anywhere in the world.') +
+    feature('📢', 'Group Channels', 'Discord-style group channels — #general, #gaming, #movies, #anime, #sports and more. Everyone can enter and group-chat under a hidden codename.') +
     feature('👑', 'Premium Experience', 'Chat is unlimited for everyone. Premium unlocks clear photos/profiles, priority matching and exclusive stickers.') +
     feature('🤝', 'Friends', 'Great chat? Both sides agree and you can talk again later in your Friends inbox.') +
     feature('🛡️', 'Safety First', 'Report and block in one tap, abuse filtering, and bans that stick to device and IP.') +
@@ -1025,6 +1055,168 @@ async function bindDmThread(username) {
   });
 }
 
+
+/* ---------------- public channels (Discord-style group chat) ---------------- */
+function presenceText(n) {
+  return n > 0 ? '🟢 ' + n + (n === 1 ? ' person' : ' people') + ' here now' : 'Be the first one here';
+}
+function viewChannels() {
+  return '<h1 style="font-size:32px;font-weight:900;margin-bottom:6px">📢 Channels</h1>' +
+    '<p class="muted mb">Group chat like Discord — pick a channel and talk with everyone inside. ' +
+    'You appear under a hidden codename, never your real name. 18+ only · be kind · no spam.</p>' +
+    '<div id="channel-list"><p class="muted">Loading channels…</p></div>' + footerHtml();
+}
+async function bindChannels() {
+  const list = $('#channel-list');
+  try {
+    const d = await api('/api/channels');
+    state.channels.list = d.channels;
+    list.innerHTML = '<div class="grid grid-3">' + d.channels.map(c =>
+      '<a class="card channel-card" href="#/channels/' + esc(c.slug) + '">' +
+      '<div class="icon">' + esc(c.icon) + '</div>' +
+      '<h3>#' + esc(c.name) + '</h3><p>' + esc(c.description) + '</p>' +
+      '<p class="channel-presence">' + esc(presenceText(c.presence)) + '</p></a>').join('') + '</div>';
+  } catch (err) { list.innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
+}
+function viewChannelGate(slug) {
+  const g = guestStore();
+  return '<div class="card form-card wide"><h1>📢 #' + esc(slug) + '</h1>' +
+    '<p class="muted">No signup — confirm you are 18+ and enter the channel as a guest under a hidden codename.</p>' +
+    '<div id="form-msg"></div>' +
+    '<label class="check"><input type="checkbox" id="channel-18"' + (g.confirm18 ? ' checked' : '') +
+    '><span>I confirm I am 18 years or older and I accept the <a href="#/terms" style="color:var(--blue)">Terms</a> and <a href="#/privacy" style="color:var(--blue)">Privacy Policy</a>.</span></label>' +
+    '<button class="btn btn-primary btn-block" id="channel-enter" style="font-size:16px;padding:16px">📢 Enter #' + esc(slug) + '</button>' +
+    '<p class="center mt muted"><a href="#/channels" style="color:var(--blue)">← All channels</a></p></div>';
+}
+function bindChannelGate(slug) {
+  $('#channel-enter').addEventListener('click', async () => {
+    if (!$('#channel-18').checked) {
+      $('#form-msg').innerHTML = '<div class="error-box">Please confirm you are 18 or older.</div>'; return;
+    }
+    try { await ensureGuest({}); render(); }
+    catch (err) { $('#form-msg').innerHTML = '<div class="error-box">' + esc(err.message) + '</div>'; }
+  });
+}
+function channelMsgHtml(m) {
+  const initial = esc((m.alias || '?').slice(0, 1).toUpperCase());
+  return '<div class="channel-msg' + (m.mine ? ' mine' : '') + '" data-cmid="' + esc(m.id) + '">' +
+    '<div class="avatar-fallback sm">' + initial + '</div>' +
+    '<div class="channel-msg-main"><div class="channel-msg-head"><b>' + esc(m.alias) + '</b>' +
+    (m.vip ? ' <span class="premium-badge">👑 Premium</span>' : '') +
+    (m.mine ? ' <span class="pill pill-grey">You</span>' : '') +
+    '<span class="channel-time">' + fmtTime(m.at) + '</span>' +
+    (m.mine ? '' : '<button class="channel-report" data-report-msg="' + esc(m.id) + '" title="Report this message">🚩</button>') +
+    '</div><div class="channel-msg-body">' + esc(m.body).replace(/\n/g, '<br>') + '</div></div></div>';
+}
+function appendChannelMessage(m) {
+  const box = $('#channel-messages');
+  if (!box || box.querySelector('[data-cmid="' + m.id + '"]')) return;
+  const empty = $('#channel-empty'); if (empty) empty.remove();
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  box.insertAdjacentHTML('beforeend', channelMsgHtml(m));
+  bindChannelReportButtons(box);
+  if (nearBottom || m.mine) box.scrollTop = box.scrollHeight;
+}
+function renderChannelTyping() {
+  const el = $('#channel-typing');
+  if (!el) return;
+  el.textContent = state.channels.typingAlias ? state.channels.typingAlias + ' is typing…' : '';
+}
+function bindChannelReportButtons(root) {
+  $$('[data-report-msg]', root || document).forEach(b => {
+    if (b.dataset.bound) return;
+    b.dataset.bound = '1';
+    b.addEventListener('click', () => {
+      const msgId = b.dataset.reportMsg;
+      showModal('<div class="crown">🚩</div><h2>Report this message</h2>' +
+        '<p>Moderators will review it. False reports may affect your guest access.</p>' +
+        '<label class="field" style="text-align:left">Reason<select id="channel-report-reason">' +
+        '<option>Inappropriate / sexual content</option><option>Harassment or hate</option><option>Spam or scam</option>' +
+        '<option>Under 18</option><option>Threats or violence</option><option>Other</option></select></label>' +
+        '<label class="field" style="text-align:left">Details (optional)<textarea id="channel-report-details" maxlength="1000"></textarea></label>' +
+        '<button class="btn btn-danger btn-block" id="channel-send-report">Send report</button>' +
+        '<p class="mt"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancel</button></p>');
+      $('#channel-send-report').addEventListener('click', () => {
+        connectSocket();
+        state.socket.emit('channelReport',
+          { messageId: msgId, reason: $('#channel-report-reason').value, details: $('#channel-report-details').value },
+          res => { if (res && !res.ok) toast('⚠️ ' + res.error); });
+        closeModal();
+      });
+    });
+  });
+}
+function viewChannel(slug) {
+  const info = state.channels.info && state.channels.info.slug === slug ? state.channels.info : null;
+  const msgs = state.channels.current === slug ? state.channels.messages : [];
+  return '<div class="chat-shell"><div class="chat-head">' +
+    '<a class="icon-btn" href="#/channels" title="All channels" style="text-decoration:none">←</a>' +
+    '<div class="who"><b>' + (info ? esc(info.icon) + ' #' + esc(info.name) : '#' + esc(slug)) + '</b>' +
+    '<span id="channel-presence">' + esc(presenceText(state.channels.current === slug ? state.channels.presence : 0)) + '</span></div>' +
+    '<a class="btn btn-ghost btn-sm" href="#/chat">💬 Random chat</a></div>' +
+    '<div class="messages channel-messages" id="channel-messages">' +
+    '<div class="sys-msg">📢 Welcome to #' + esc(slug) + ' — group chat for everyone. You are ' +
+    esc(state.channels.alias || 'a hidden codename') + ' here. 18+ only, be kind, no spam, never share personal info.</div>' +
+    (msgs.length ? msgs.map(channelMsgHtml).join('')
+      : '<div class="sys-msg" id="channel-empty">No messages yet — say hi and start the আড্ডা! 👋</div>') +
+    '</div><div class="channel-typing" id="channel-typing"></div>' +
+    '<div id="channel-picker-slot"></div>' +
+    '<div class="composer"><button class="icon-btn" id="channel-emoji-btn" title="Emoji">😀</button>' +
+    '<textarea id="channel-input" rows="1" placeholder="Message #' + esc(slug) + '…" maxlength="500"></textarea>' +
+    '<button class="send-btn" id="channel-send" title="Send">➤</button></div></div>';
+}
+function bindChannel(slug) {
+  connectSocket();
+  const box = $('#channel-messages');
+  if (box) box.scrollTop = box.scrollHeight;
+  bindChannelReportButtons(box);
+  renderChannelTyping();
+  if (state.channels.current !== slug) {
+    state.channels.current = slug;
+    state.channels.info = null; state.channels.alias = '';
+    state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = '';
+    state.socket.emit('channelJoin', { slug }, res => {
+      if (res && !res.ok) { toast('⚠️ ' + res.error); location.hash = '#/channels'; }
+    });
+  }
+  const input = $('#channel-input');
+  if (!input) return;
+  let typingTimer = null;
+  input.addEventListener('input', () => {
+    state.socket.emit('channelTyping', { typing: true });
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => state.socket.emit('channelTyping', { typing: false }), 1600);
+  });
+  const doSend = () => {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    state.socket.emit('channelTyping', { typing: false });
+    state.socket.emit('channelMessage', { slug, body: text }, res => {
+      if (res && !res.ok) { toast('⚠️ ' + res.error); input.value = text; }
+    });
+  };
+  $('#channel-send').addEventListener('click', doSend);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
+  $('#channel-emoji-btn').addEventListener('click', () => {
+    const slot = $('#channel-picker-slot');
+    if (slot.innerHTML) { slot.innerHTML = ''; return; }
+    slot.innerHTML = '<div class="picker"><div class="picker-grid">' +
+      EMOJIS.map(e => '<button data-channel-emoji="' + e + '">' + e + '</button>').join('') + '</div></div>';
+    $$('[data-channel-emoji]', slot).forEach(b => b.addEventListener('click', () => {
+      input.value += b.dataset.channelEmoji; input.focus();
+    }));
+  });
+}
+function leaveChannelIfNeeded(nextRoute) {
+  const cur = state.channels.current;
+  if (!cur) return;
+  if (nextRoute === 'channels/' + cur) return;
+  if (state.socket) state.socket.emit('channelLeave');
+  state.channels.current = null; state.channels.info = null; state.channels.alias = '';
+  state.channels.messages = []; state.channels.presence = 0; state.channels.typingAlias = '';
+}
+
 /* ---------------- legal / safety / contact ---------------- */
 function viewSafety() {
   return '<div class="prose"><h1>🛡️ Safety Center</h1>' +
@@ -1047,6 +1239,7 @@ function viewPrivacy() {
     '<li>Safety data: reports you send (including a short snapshot of that conversation), blocks, admin audit logs, your IP address and a hashed device fingerprint used only to enforce bans, and automated abuse-filter flags. New-guest, report and flagged-message alerts may be sent to the administrator\'s private Telegram bot.</li></ul>' +
     '<h2>Conversations</h2><p>Random stranger chats are <strong>not stored permanently</strong> — they exist in server memory during your session only, ' +
     'except the short snapshot attached to a report you choose to send, kept for moderation. ' +
+    '<strong>Channel messages are stored</strong> (last messages in each public channel, shown to everyone who enters under your hidden codename) so the group conversation continues. ' +
     '<strong>Friends inbox messages are stored</strong> so you and your friend can read your thread later; they are deleted if you delete your guest identity. ' +
     'Automated abuse-filter flags and reports may be sent to the administrator\'s private Telegram bot.</p>' +
     '<h2>Profile visibility</h2><p>Only Premium members can view profiles, and only the fields you enable in Settings → Privacy. ' +
@@ -1309,7 +1502,8 @@ function render() {
   /* Full-screen chatbox: conversation screens (matched stranger chat and
      Friends thread) fill the whole viewport; other pages keep normal chrome. */
   document.body.classList.toggle('chat-fullscreen',
-    !!state.user && ((r === 'chat' && state.chat.status === 'matched') || r.indexOf('inbox/') === 0));
+    !!state.user && ((r === 'chat' && state.chat.status === 'matched') || r.indexOf('inbox/') === 0 || r.indexOf('channels/') === 0));
+  leaveChannelIfNeeded(r);
   renderChrome(r);
   const app = $('#app');
   pickerOpen = null;
@@ -1329,6 +1523,7 @@ function render() {
     case 'profile': app.innerHTML = viewProfile(); bindProfile(); break;
     case 'premium': case 'vip': app.innerHTML = viewPremium(); bindPremium(); break;
     case 'inbox': app.innerHTML = viewInbox(); bindInbox(); break;
+    case 'channels': app.innerHTML = viewChannels(); bindChannels(); break;
     case 'settings': app.innerHTML = viewSettings(); bindSettings(); break;
     case 'safety': app.innerHTML = viewSafety(); break;
     case 'privacy': app.innerHTML = viewPrivacy(); break;
@@ -1336,13 +1531,17 @@ function render() {
     case 'contact': app.innerHTML = viewContact(); bindContact(); break;
     case 'admin': app.innerHTML = viewAdmin(); bindAdmin(); break;
     default:
-      if (r.indexOf('inbox/') === 0) {
+      if (r.indexOf('channels/') === 0) {
+        const slug = decodeURIComponent(r.slice(9)).toLowerCase();
+        if (!state.user) { app.innerHTML = viewChannelGate(slug); bindChannelGate(slug); }
+        else { app.innerHTML = viewChannel(slug); bindChannel(slug); }
+      } else if (r.indexOf('inbox/') === 0) {
         const uname = decodeURIComponent(r.slice(6));
         app.innerHTML = viewDmThread(uname); bindDmThread(uname);
       } else { app.innerHTML = viewHome(); bindHome(); }
       break;
   }
-  if (r !== 'chat' && r.indexOf('inbox/') !== 0) window.scrollTo({ top: 0 });
+  if (r !== 'chat' && r.indexOf('inbox/') !== 0 && r.indexOf('channels/') !== 0) window.scrollTo({ top: 0 });
 }
 window.addEventListener('hashchange', render);
 
