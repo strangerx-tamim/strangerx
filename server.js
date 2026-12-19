@@ -17,7 +17,7 @@ const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
 /* ---------------- storage layer ----------------
    Collections are stored as JSONB rows in Postgres (one table per collection,
    auto-created on boot) or in a local JSON file. In-memory cache, write-through. */
-const COLLECTIONS = ['users', 'sessions', 'vip_codes', 'reports', 'blocks', 'usage', 'audit', 'contact_messages', 'bans', 'flags', 'dm_messages', 'matches', 'friends'];
+const COLLECTIONS = ['users', 'sessions', 'vip_codes', 'reports', 'blocks', 'usage', 'audit', 'contact_messages', 'bans', 'flags', 'dm_messages', 'matches', 'friends', 'channel_messages'];
 const store = { data: {}, settings: null, pool: null, file: null };
 COLLECTIONS.forEach(c => { store.data[c] = new Map(); });
 
@@ -171,6 +171,33 @@ function cleanDeviceId(v) {
 }
 const BANNED_MSG = 'You are banned from AnonChatBD. This device/IP can no longer access the site.';
 const displayId = u => (u && (u.guestCode || u.username)) || 'guest';
+
+/* ---------------- public channels (Discord-style group chat) ----------------
+   Everyone (guest identity, 18+) can enter a channel and group-chat under a
+   hidden codename alias. No fake messages and no fake counts: the only
+   number shown is the real count of guests currently inside a channel. */
+const CHANNELS = [
+  { slug: 'general', icon: '💬', name: 'general · আড্ডা', description: 'সবার আড্ডা — talk about anything, meet everyone.' },
+  { slug: 'gaming',  icon: '🎮', name: 'gaming',  description: 'সব গেম এক জায়গায় — Free Fire, PUBG Mobile, PC/console, squad up and talk gaming.' },
+  { slug: 'movies',  icon: '🎬', name: 'movies',  description: 'Movies & series আড্ডা — what to watch next, reviews and recommendations.' },
+  { slug: 'anime',   icon: '🍥', name: 'anime',   description: 'Anime talk — recommendations, new episodes, favourite characters and fandom.' },
+  { slug: 'sports',  icon: '🏆', name: 'sports',  description: 'সব খেলা — cricket, football and every sport, match-day আড্ডা.' },
+  { slug: 'music',   icon: '🎵', name: 'music',   description: 'Songs, artists and playlists you love.' },
+  { slug: 'study',   icon: '📚', name: 'study',   description: 'SSC/HSC, admission, BCS — study help and motivation.' },
+  { slug: 'tech',    icon: '💻', name: 'tech',    description: 'Phones, PC, apps, internet — tech talk & help.' },
+  { slug: 'memes',   icon: '😂', name: 'memes',   description: 'Funny memes and হাসির আড্ডা — keep it friendly.' },
+  { slug: 'food',    icon: '🍔', name: 'food',    description: 'খাবার-দাবার — restaurants, recipes, street food finds.' },
+  { slug: 'travel',  icon: '✈️', name: 'travel',  description: 'Travel plans, places to visit, tour tips and stories.' },
+  { slug: 'dhaka',   icon: '🏙️', name: 'dhaka',   description: 'Dhaka city life — areas, traffic, food, events.' },
+  { slug: 'jobs',    icon: '💼', name: 'jobs',    description: 'Jobs, freelancing, career tips and earning ideas.' },
+  { slug: 'help',    icon: '🆘', name: 'help',    description: 'Need help with AnonChatBD? Ask here.' },
+];
+const channelBySlug = slug => CHANNELS.find(c => c.slug === clean(slug, 40).toLowerCase()) || null;
+const CHANNEL_HISTORY_LIMIT = 50;      // messages sent to a joining guest
+const CHANNEL_KEEP_LIMIT = 500;        // messages kept per channel in storage
+const CHANNEL_MAX_LENGTH = 500;
+const CHANNEL_MIN_INTERVAL_MS = 600;   // anti-spam: min gap between posts
+
 function findBan(ip, deviceId, user) {
   return all('bans').find(b => b.active && (
     (b.type === 'ip' && ip && b.value === ip) ||
@@ -820,6 +847,7 @@ app.delete('/api/account', requireAuth, async (req, res) => {
   for (const s of all('sessions').filter(s => s.userId === u._id)) await del('sessions', s._id);
   for (const b of all('blocks').filter(b => b.userId === u._id || b.blockedId === u._id)) await del('blocks', b._id);
   for (const m of all('dm_messages').filter(m => m.fromId === u._id || m.toId === u._id)) await del('dm_messages', m._id);
+  for (const m of all('channel_messages').filter(m => m.userId === u._id)) await del('channel_messages', m._id);
   for (const f of all('friends').filter(f => f.aId === u._id || f.bId === u._id)) await del('friends', f._id);
   await del('users', u._id);
   audit(u, 'account-deleted', '');
@@ -1002,6 +1030,20 @@ app.post('/api/inbox/:username/report', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+
+/* ---------------- public channels API ---------------- */
+app.get('/api/channels', (req, res) => {
+  /* Public list (real presence only — guests currently inside each channel). */
+  res.json({ channels: CHANNELS.map(c => Object.assign({}, c, { presence: channelPresence(c.slug) })) });
+});
+app.get('/api/channels/:slug/messages', requireAuth, (req, res) => {
+  const channel = channelBySlug(req.params.slug);
+  if (!channel) return res.status(404).json({ error: 'That channel does not exist.' });
+  res.json({ channel: Object.assign({}, channel, { presence: channelPresence(channel.slug) }),
+    alias: channelAlias(req.user, channel.slug),
+    messages: channelHistory(channel.slug, req.user._id) });
+});
+
 /* ---------------- contact & GIF ---------------- */
 app.post('/api/contact', async (req, res) => {
   if (!rateLimit('contact:' + req.ip, 5, 3600 * 1000)) return res.status(429).json({ error: 'Too many messages.' });
@@ -1042,6 +1084,7 @@ app.get('/api/admin/stats', requireAdmin, (req, res) => {
     activeBans: all('bans').filter(b => b.active).length,
     flags24h: all('flags').filter(f => f.at > now() - 24 * 3600 * 1000).length,
     telegramBot: tgConfigured(), telegramClaimed: !!TG_ADMIN,
+    channelMessages: all('channel_messages').length,
     matchesToday: { total: all('matches').filter(m => m.date === today).length },
   });
 });
@@ -1308,6 +1351,37 @@ function makeAlias(exclude) {
   }
   return 'Stranger #' + (1000 + crypto.randomInt(9000));
 }
+
+/* Stable hidden codename per guest per channel: same alias every time that
+   guest enters that channel (so group chat makes sense), different in other
+   channels, and never the real name/guest code. Derived with HMAC so the
+   guest id cannot be worked out from the alias. */
+function channelAlias(user, slug) {
+  const secret = process.env.SESSION_SECRET || 'anonchatbd-channel-alias';
+  const h = crypto.createHmac('sha256', secret).update(user._id + ':' + slug).digest();
+  return ALIAS_ADJ[h[0] % ALIAS_ADJ.length] + ' ' + ALIAS_NOUN[h[1] % ALIAS_NOUN.length] +
+    ' #' + (1000 + ((h[2] << 8) + h[3]) % 9000);
+}
+function channelPresence(slug) {
+  const ids = new Set();
+  io.sockets.sockets.forEach(s => {
+    if (s.data.channelSlug === slug && s.data.user) ids.add(s.data.user._id);
+  });
+  return ids.size;
+}
+function channelPublicMessage(m, viewerId) {
+  /* Only alias + body + time leave the server — no user id/username/code. */
+  return { id: m._id, channel: m.channel, alias: m.alias, body: m.body,
+    at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId };
+}
+function channelHistory(slug, viewerId) {
+  return all('channel_messages').filter(m => m.channel === slug)
+    .sort((a, b) => a.at - b.at).slice(-CHANNEL_HISTORY_LIMIT)
+    .map(m => channelPublicMessage(m, viewerId));
+}
+function broadcastChannelPresence(slug) {
+  io.to('channel:' + slug).emit('channelPresence', { channel: slug, presence: channelPresence(slug) });
+}
 function blurredAvatarPlaceholder(alias) {
   /* Abstract blurred placeholder — the clear photo URL/data is NEVER sent
      to free users, so removing CSS blur cannot reveal it. */
@@ -1557,6 +1631,124 @@ io.on('connection', socket => {
   });
   socket.on('friendDecline', () => { socket.data.friendRequestFrom = null; });
 
+
+  /* ----- public channels: join / leave / post / typing / report ----- */
+  function channelAccessError() {
+    const fresh = get('users', user._id) || user;
+    if (fresh.status === 'banned' || (fresh.role !== 'admin' && findBan(socket.data.ip, socket.data.deviceId, fresh)))
+      return BANNED_MSG;
+    if (fresh.status === 'suspended') return 'You are suspended. Contact the administrator.';
+    if (store.settings.maintenance && fresh.role !== 'admin')
+      return 'AnonChatBD is under maintenance. Please come back soon.';
+    return null;
+  }
+  function leaveChannel() {
+    const slug = socket.data.channelSlug;
+    if (!slug) return;
+    socket.data.channelSlug = null; socket.data.channelAlias = null;
+    socket.leave('channel:' + slug);
+    broadcastChannelPresence(slug);
+  }
+  socket.on('channelJoin', (payload, cb) => {
+    const ack = typeof cb === 'function' ? cb : () => {};
+    const channel = channelBySlug(payload && payload.slug);
+    if (!channel) { socket.emit('chatError', { message: 'That channel does not exist.' }); return ack({ ok: false, error: 'That channel does not exist.' }); }
+    const err = channelAccessError();
+    if (err) { socket.emit('chatError', { message: err }); return ack({ ok: false, error: err }); }
+    if (socket.data.channelSlug && socket.data.channelSlug !== channel.slug) leaveChannel();
+    const fresh = get('users', user._id) || user;
+    socket.data.user = fresh;
+    socket.data.channelSlug = channel.slug;
+    socket.data.channelAlias = channelAlias(fresh, channel.slug);
+    socket.join('channel:' + channel.slug);
+    const data = { ok: true,
+      channel: Object.assign({}, channel, { presence: channelPresence(channel.slug) }),
+      alias: socket.data.channelAlias,
+      messages: channelHistory(channel.slug, fresh._id) };
+    socket.emit('channelJoined', data);
+    broadcastChannelPresence(channel.slug);
+    ack(data);
+  });
+  socket.on('channelLeave', () => leaveChannel());
+  socket.on('channelMessage', async (payload, cb) => {
+    const ack = typeof cb === 'function' ? cb : () => {};
+    try {
+      const channel = channelBySlug((payload && payload.slug) || socket.data.channelSlug);
+      if (!channel || socket.data.channelSlug !== channel.slug) {
+        socket.emit('chatError', { message: 'Join the channel first.' });
+        return ack({ ok: false, error: 'Join the channel first.' });
+      }
+      const err = channelAccessError();
+      if (err) { socket.emit('chatError', { message: err }); return ack({ ok: false, error: err }); }
+      const raw = String((payload && payload.body) || '');
+      if (raw.trim().length > CHANNEL_MAX_LENGTH) {
+        const e = 'Message too long (max ' + CHANNEL_MAX_LENGTH + ' characters).';
+        socket.emit('chatError', { message: e }); return ack({ ok: false, error: e });
+      }
+      const body = clean(raw, CHANNEL_MAX_LENGTH);
+      if (!body) return ack({ ok: false, error: 'Write a message first.' });
+      const lastAt = socket.data.lastChannelPostAt || 0;
+      if (now() - lastAt < CHANNEL_MIN_INTERVAL_MS || !rateLimit('channel:' + user._id, 30, 60 * 1000)) {
+        const e = 'Slow down — anti-spam limit reached.';
+        socket.emit('chatError', { message: e }); return ack({ ok: false, error: e });
+      }
+      socket.data.lastChannelPostAt = now();
+      const fresh = get('users', user._id) || user;
+      const msg = { _id: uid(), channel: channel.slug, userId: fresh._id,
+        username: fresh.username, alias: socket.data.channelAlias || channelAlias(fresh, channel.slug),
+        body, at: now(), vip: isVip(fresh) };
+      await put('channel_messages', msg);
+      /* keep storage bounded: prune oldest beyond the keep limit */
+      const mine = all('channel_messages').filter(m => m.channel === channel.slug)
+        .sort((a, b) => a.at - b.at);
+      for (const old of mine.slice(0, Math.max(0, mine.length - CHANNEL_KEEP_LIMIT)))
+        await del('channel_messages', old._id);
+      usageFor(fresh._id).messages += 1;
+      await put('usage', usageFor(fresh._id));
+      io.sockets.sockets.forEach(s => {
+        if (s.data.channelSlug === channel.slug)
+          s.emit('channelMessage', channelPublicMessage(msg, s.data.user && s.data.user._id));
+      });
+      ack({ ok: true, message: channelPublicMessage(msg, fresh._id) });
+      const detection = detectAbuse(body);
+      if (detection.flagged) await flagMessage(fresh, null, body, detection, 'channel #' + channel.slug);
+    } catch (e) { console.error(e); ack({ ok: false, error: 'Message failed. Please retry.' }); }
+  });
+  socket.on('channelTyping', (payload) => {
+    const slug = socket.data.channelSlug;
+    if (!slug) return;
+    socket.to('channel:' + slug).emit('channelTyping',
+      { channel: slug, alias: socket.data.channelAlias || 'Stranger', typing: !!(payload && payload.typing) });
+  });
+  socket.on('channelReport', async (payload, cb) => {
+    const ack = typeof cb === 'function' ? cb : () => {};
+    try {
+      const msg = get('channel_messages', clean(payload && payload.messageId, 60));
+      if (!msg) return ack({ ok: false, error: 'That message no longer exists.' });
+      if (msg.userId === user._id) return ack({ ok: false, error: 'You cannot report your own message.' });
+      if (!rateLimit('report:' + user._id, 10, 3600 * 1000))
+        return ack({ ok: false, error: 'Too many reports.' });
+      const snapshot = all('channel_messages').filter(m => m.channel === msg.channel && m.at <= msg.at)
+        .sort((a, b) => a.at - b.at).slice(-10)
+        .map(m => ({ from: m.username, type: 'text', body: m.body.slice(0, 500), at: m.at }));
+      const report = {
+        _id: uid(), reporterId: user._id, reporter: user.username,
+        reportedId: msg.userId, reported: msg.username,
+        reason: clean(payload && payload.reason, 80) || 'Inappropriate behaviour',
+        details: clean(payload && payload.details, 1000),
+        mode: 'channel #' + msg.channel,
+        messages: snapshot, status: 'open', createdAt: now(),
+      };
+      await put('reports', report);
+      tgAlert('🚩 REPORT FILED (channel #' + msg.channel + ')\nReporter: @' + report.reporter +
+        '\nReported: @' + report.reported + ' (as ' + msg.alias + ')' +
+        '\nReason: ' + report.reason + (report.details ? '\nDetails: ' + report.details : '') +
+        '\nMessage: ' + msg.body.slice(0, 300) + '\nBan with: #ban ' + report.reported);
+      socket.emit('reported', { ok: true });
+      ack({ ok: true });
+    } catch (e) { console.error(e); ack({ ok: false, error: 'Report failed. Please retry.' }); }
+  });
+
   socket.on('dmTyping', (payload) => {
     const target = payload && findByIdentifier(clean(payload.username, 24));
     if (!target || target._id === user._id) return;
@@ -1567,6 +1759,9 @@ io.on('connection', socket => {
   socket.on('disconnect', () => {
     removeFromQueue(socket);
     leaveRoom(socket, true);
+    const slug = socket.data.channelSlug;
+    socket.data.channelSlug = null;
+    if (slug) broadcastChannelPresence(slug);
   });
 });
 
@@ -1587,4 +1782,4 @@ if (require.main === module) {
     });
   }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
 }
-module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, blurredAvatarPlaceholder };
+module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, blurredAvatarPlaceholder, CHANNELS, channelBySlug, channelAlias };
