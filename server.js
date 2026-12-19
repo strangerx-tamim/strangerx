@@ -122,6 +122,16 @@ function verifySecret(secret, salt, hash) {
 }
 const isVip = u => !!(u && u.vipUntil && u.vipUntil > now());
 const hasPremium = u => !!(u && (isVip(u) || u.role === 'admin')); /* admins get Premium features */
+/* Random anime avatar per guest — assigned once, stable, no profile viewing. */
+const ANIME_AVATARS = [1,2,3,4].map(n => '/avatars/avatar-' + n + '.png');
+function animeAvatar(user) {
+  if (!user) return ANIME_AVATARS[0];
+  if (!ANIME_AVATARS.includes(user.animeAvatar)) {
+    user.animeAvatar = ANIME_AVATARS[crypto.randomInt(ANIME_AVATARS.length)];
+    put('users', user).catch(() => {});
+  }
+  return user.animeAvatar;
+}
 /* Legacy gender columns stay in stored user records for DB compatibility,
    but there is no gender / looking-for input or matching anymore. */
 const GENDER_VALUES = ['Male', 'Female', 'Other', 'Prefer not to say'];
@@ -528,32 +538,20 @@ function limitsFor(user) {
     : { connections: s.freeDailyConnections, messages: s.freeDailyMessages };
 }
 function publicProfile(user, viewer) {
+  /* No profile viewing anywhere: only identity needed for friends/DM
+     routing + random anime avatar + Premium badge. No bio/country/
+     interests/age/photo fields ever leave the server. */
   if (!user) return null;
-  const self = viewer && viewer._id === user._id;
-  const canSee = self || hasPremium(viewer);
-  const p = user.privacy || {};
-  const out = {
+  return {
     id: user._id, username: user.username, displayName: user.displayName || user.username,
-    vip: isVip(user), role: user.role, createdAt: user.createdAt,
-    language: user.language || '', locked: !canSee,
+    vip: isVip(user), role: user.role, avatar: animeAvatar(user),
   };
-  if (canSee) {
-    if (self || p.photo !== false) out.avatar = user.avatar || '';
-    if (self || p.bio !== false) out.bio = user.bio || '';
-    if (self || p.country !== false) out.country = user.country || '';
-    if (self || p.interests !== false) out.interests = user.interests || [];
-    if (self || p.age === true) out.age = user.age;
-  } else {
-    out.avatar = ''; out.bio = ''; out.country = ''; out.interests = [];
-  }
-  return out;
 }
 function selfProfile(user) {
   const u = publicProfile(user, user);
   const usage = usageFor(user._id);
   return Object.assign(u, {
-    email: user.email || '', guest: !!user.guest, guestCode: user.guestCode || user.username,
-    age: user.age, privacy: user.privacy || {},
+    email: user.email || '', guest: !!user.guest, guestCode: user.guestCode || user.username, country: user.country || 'Bangladesh',
     profileComplete: profileComplete(user), missingProfileFields: missingProfileFields(user),
     vipUntil: user.vipUntil || null, status: user.status,
     usage: { connections: usage.connections, messages: usage.messages },
@@ -702,7 +700,7 @@ app.post('/api/guest/start', async (req, res) => {
       email: '', username: code, displayName: 'Guest',
       passwordSalt: '', passwordHash: '', recoverySalt: '', recoveryHash: '',
       age: null, country, gender, lookingFor, language: clean(b.language, 40) || 'Bangla',
-      bio: '', interests: [], avatar: '',
+      bio: '', interests: [], avatar: '', animeAvatar: ANIME_AVATARS[crypto.randomInt(ANIME_AVATARS.length)],
       privacy: { photo: true, bio: true, country: true, interests: true, age: false, gender: false },
       role: 'user', status: 'active', vipUntil: null, createdAt: now(), lastSeen: now(),
       knownIps: ip ? [ip] : [], devices: device ? [device] : [], lastIp: ip, lastDevice: device,
@@ -749,7 +747,7 @@ app.post('/api/admin/claim', async (req, res) => {
       displayName: clean(b.displayName, 40) || username,
       passwordSalt: pw.salt, passwordHash: pw.hash, recoverySalt: rec.salt, recoveryHash: rec.hash,
       age: null, country: 'Bangladesh', gender: 'Prefer not to say', lookingFor: 'anyone',
-      language: 'Bangla', bio: '', interests: [], avatar: '',
+      language: 'Bangla', bio: '', interests: [], avatar: '', animeAvatar: ANIME_AVATARS[crypto.randomInt(ANIME_AVATARS.length)],
       privacy: { photo: true, bio: true, country: true, interests: true, age: false, gender: false },
       role: 'admin', status: 'active', vipUntil: null, createdAt: now(), lastSeen: now(),
       knownIps: [], devices: [], lastIp: reqIp(req), lastDevice: cleanDeviceId(b.deviceId),
@@ -817,29 +815,10 @@ app.post('/api/forgot', async (req, res) => {
 
 app.get('/api/me', requireAuth, (req, res) => res.json({ user: selfProfile(req.user) }));
 
-app.put('/api/profile', requireAuth, async (req, res) => {
-  const b = req.body || {}; const u = req.user;
-  if (b.displayName !== undefined) u.displayName = clean(b.displayName, 40) || u.username;
-  if (b.bio !== undefined) u.bio = clean(b.bio, 280);
-  if (b.country !== undefined) u.country = clean(b.country, 60);
-  /* gender/lookingFor from old clients are accepted and ignored. */
-  if (b.language !== undefined) u.language = clean(b.language, 40);
-  if (Array.isArray(b.interests)) u.interests = b.interests.map(i => clean(i, 30)).filter(Boolean).slice(0, 10);
-  if (b.avatar !== undefined) {
-    const a = String(b.avatar || '');
-    if (a && !/^data:image\/(png|jpe?g|webp);base64,/.test(a)) return res.status(400).json({ error: 'Profile picture must be a PNG/JPG/WebP image.' });
-    if (a.length > 400000) return res.status(400).json({ error: 'Profile picture is too large (max ~300KB).' });
-    u.avatar = a;
-  }
-  if (b.privacy && typeof b.privacy === 'object') {
-    u.privacy = Object.assign({}, u.privacy, {
-      photo: !!b.privacy.photo, bio: !!b.privacy.bio, country: !!b.privacy.country,
-      interests: !!b.privacy.interests, age: !!b.privacy.age,
-    });
-  }
-  await put('users', u);
-  res.json({ user: selfProfile(u) });
-});
+app.put('/api/profile', requireAuth, (req, res) =>
+  res.status(410).json({ error: 'Profiles are gone — everyone gets a random anime avatar, and nobody can view profiles.' }));
+app.get('/api/profile/:username', requireAuth, (req, res) =>
+  res.status(410).json({ error: 'Profile viewing is not available.' }));
 
 app.delete('/api/account', requireAuth, async (req, res) => {
   const u = req.user;
@@ -912,7 +891,7 @@ const areFriends = (aId, bId) => all('friends').some(f =>
 app.get('/api/users/search', requireAuth, (req, res) => {
   /* Guest mode: no identity search. Friends are added by mutual consent
      during a random chat only. */
-  return res.status(403).json({ error: 'Add friends during a random chat — both sides must agree.' });
+  return res.status(403).json({ error: 'Premium members can send friend requests during a random chat.' });
 });
 app.get('/api/inbox', requireAuth, (req, res) => {
   const me = req.user._id;
@@ -1390,8 +1369,10 @@ function channelPresence(slug) {
 }
 function channelPublicMessage(m, viewerId) {
   /* Only alias + body + time leave the server — no user id/username/code. */
+  const author = get('users', m.userId);
   return { id: m._id, channel: m.channel, alias: m.alias, body: m.body,
     at: m.at, vip: !!m.vip, mine: !!viewerId && m.userId === viewerId,
+    avatar: m.avatar || (author ? animeAvatar(author) : ANIME_AVATARS[0]),
     online: isUserOnline(m.userId) };
 }
 function channelHistory(slug, viewerId) {
@@ -1402,36 +1383,12 @@ function channelHistory(slug, viewerId) {
 function broadcastChannelPresence(slug) {
   io.to('channel:' + slug).emit('channelPresence', { channel: slug, presence: channelPresence(slug) });
 }
-function blurredAvatarPlaceholder(alias) {
-  /* Abstract blurred placeholder — the clear photo URL/data is NEVER sent
-     to free users, so removing CSS blur cannot reveal it. */
-  const initial = clean(alias, 2).slice(0, 1).toUpperCase() || '?';
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">' +
-    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0" stop-color="#7c3aed"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient>' +
-    '<filter id="b"><feGaussianBlur stdDeviation="9"/></filter></defs>' +
-    '<rect width="160" height="160" fill="url(#g)"/>' +
-    '<g filter="url(#b)" fill="#ffffff" opacity="0.75">' +
-    '<circle cx="80" cy="62" r="30"/><ellipse cx="80" cy="138" rx="46" ry="34"/></g>' +
-    '<text x="80" y="92" font-size="44" font-family="sans-serif" font-weight="bold" ' +
-    'fill="#ffffff" text-anchor="middle" opacity="0.9">' + initial + '</text></svg>';
-  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
-}
 function partnerPayload(partnerUser, viewerUser, alias) {
-  /* Free partners get ONLY the alias — no username/displayName/email/id.
-     Premium viewers also get the privacy-allowed profile (identity reveal
-     is the Premium feature), still headed by the alias in chat. */
-  const premium = hasPremium(viewerUser);
-  const profile = premium ? publicProfile(partnerUser, viewerUser) : null;
-  /* Clear photo only for Premium/admin AND only if partner privacy allows
-     photo visibility (publicProfile omits avatar when hidden). Free users
-     get a blurred placeholder, never the clear image. */
-  const clearAvatar = premium && profile && profile.avatar ? profile.avatar : '';
+  /* Alias + random anime avatar + Premium badge only. No profile, no
+     username/displayName/email/id — for free AND Premium viewers alike. */
   return {
-    alias, displayName: alias, locked: !premium, vip: isVip(partnerUser), online: true,
-    avatar: clearAvatar || blurredAvatarPlaceholder(alias),
-    avatarBlurred: !clearAvatar,
-    profile,
+    alias, displayName: alias, vip: isVip(partnerUser), online: true,
+    avatar: animeAvatar(partnerUser),
   };
 }
 async function startRoom(a, b) {
@@ -1634,6 +1591,9 @@ io.on('connection', socket => {
   /* Mutual-consent friends: both sides agree during a chat, then they can
      message each other in the Friends inbox later (guest identity based). */
   socket.on('friendRequest', async () => {
+    const fresh = get('users', user._id) || user;
+    if (!hasPremium(fresh))
+      return socket.emit('premiumRequired', { feature: 'friend requests', message: 'Sending friend requests is a Premium feature. Free users can accept requests from Premium members.' });
     const partner = partnerSocket();
     if (!partner) return socket.emit('chatError', { message: 'No active stranger.' });
     if (areFriends(user._id, partner.data.user._id))
@@ -1814,4 +1774,4 @@ if (require.main === module) {
     });
   }).catch(err => { console.error('Failed to start:', err); process.exit(1); });
 }
-module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, blurredAvatarPlaceholder, CHANNELS, channelBySlug, channelAlias };
+module.exports = { detectAbuse, parseTelegramCommand, handleTelegramCommand, findBan, cleanDeviceId, normalizeIp, store, storeInit, grantPremiumByEmail, revokePremiumByEmail, grantPremiumByIdentifier: grantPremiumByEmail, revokePremiumByIdentifier: revokePremiumByEmail, findByIdentifier, displayId, hasPremium, normalizeGender, normalizeLookingFor, matchTier, matchScore, partnerPayload, makeAlias, genderPairKey, profileComplete, missingProfileFields, animeAvatar, ANIME_AVATARS, CHANNELS, channelBySlug, channelAlias };
