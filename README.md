@@ -38,6 +38,14 @@ report/block moderation, and a full **admin dashboard**.
   message belongs to the same room/channel/thread and the emoji is whitelisted;
   quotes carry only alias + snippet. Channel/DM quotes and reactions persist
   with history; random-chat ones live for the session.
+- **Country + presence:** the chat header shows the stranger's country with flag
+  (e.g. 🇧🇩 Bangladesh) detected server-side from their IP via ip-api (cached,
+  2.5s timeout; private/localhost or lookup failure falls back to their selected
+  "My country") plus one clean online/offline dot. Country only — IP addresses
+  are never sent to other users. Country also shows in Friends/DM and channels.
+- **Premium SVG icons:** all UI chrome (composer, nav, channel cards, buttons,
+  Premium crown) uses inline Lucide-style SVG line icons; emojis remain only in
+  message content, reactions and sticker/emoji pickers.
 - **No profiles:** nobody can view anyone's profile anywhere (free or Premium).
   Every guest gets a **random anime avatar** (`public/avatars/avatar-1..4.png`,
   assigned once, stable per guest) shown in chat/friends/channels/settings.
